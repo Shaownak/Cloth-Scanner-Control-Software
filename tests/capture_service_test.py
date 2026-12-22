@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'capture-service'))
 sys.path.insert(0, str(ROOT / 'integration-examples'))
 from ai_sender import VisionSender
 from camera_drivers import CameraError, MockCamera, MockPreview
-from capture_service import BusyError, CaptureService, make_handler
+from capture_service import BusyError, CaptureService, check_camera, make_handler
 from inference_client import (VERDICT_TO_STATUS, InferenceError, ScanClient, StaticToken, client_from_env,
                               combine, jpeg_size)
 from mock_inference_server import MockScanApi, make_handler as make_mock_handler
@@ -295,6 +295,14 @@ class CaptureServiceTest(unittest.TestCase):
         self.assertNotIn('API_USERNAME', str(failure.exception))
         local = client_from_env({'API_URL': self.mock_url}, config, tries=2)  # environment overrides the file
         self.assertEqual((local.api_url, local.upload_url, local.bucket, local.tries), (self.mock_url, self.mock_url, 'photos', 2))
+
+    def test_the_mock_camera_is_refused_with_the_real_scan_api(self):
+        real = ScanClient('http://203.0.113.5:8000', 'table', 'secret', 'photos', token=object())
+        with self.assertRaises(SystemExit) as refused:
+            check_camera('mock', real)
+        self.assertNotIn('secret', str(refused.exception))
+        check_camera('gphoto2', real)
+        check_camera('mock', self.client())
 
     # --- HTTP surface ------------------------------------------------------
 

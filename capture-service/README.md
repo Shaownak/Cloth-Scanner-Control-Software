@@ -33,6 +33,12 @@ python capture-service/mock_inference_server.py   # stand-in for the scan API an
 python capture-service/capture_service.py         # Windows: Start-Capture-Service.cmd
 ```
 
+Shortcuts from the main folder: `npm run dev` starts the controller and this service
+together, `npm run api` starts only this service, and `npm run dev:mock` runs everything
+with the mock camera and mock scan API. Once `config.env` points at the real scan API,
+this service refuses to start with the mock camera, because its placeholder pictures
+would be filed as real scans: set `CAMERA_DRIVER` to `gphoto2` or `sony`.
+
 With the defaults (mock camera + mock scan API) the complete flow runs with no
 hardware, no login and no internet: open the live dashboard and press
 **📷 Capture front**, then **📷 Capture back**.

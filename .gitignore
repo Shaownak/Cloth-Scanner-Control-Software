@@ -13,6 +13,7 @@ esp-code/.pio/
 .tools/
 node_modules/
 *.log
+.DS_Store
 .env
 test-results/
 videos/simulation-frames/

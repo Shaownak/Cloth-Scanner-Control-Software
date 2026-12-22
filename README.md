@@ -14,6 +14,19 @@ Double-click **Start-Simulation.cmd**, then open **http://localhost:8091**. Uplo
 
 For a command-line start, run `npm run simulate`. Node.js **24 or newer** is required and is already present on this computer. There are no npm dependencies to install.
 
+## Terminal commands
+
+Run these in this folder. **Ctrl+C** stops everything the command started.
+
+| Command | Starts |
+| --- | --- |
+| `npm run dev` | Dashboard server and capture API together |
+| `npm run server` | Dashboard server only (port 8090) |
+| `npm run api` | Capture API only: camera and scan API (port 8093) |
+| `npm run dev:mock` | Dashboard server, capture API and mock scan API, with a mock camera |
+
+`dev` and `api` use the real camera (`gphoto2` on macOS/Linux, `sony` on Windows; set `CAMERA_DRIVER` to change it) and the scan API set in `capture-service/config.env`. `dev:mock` ignores `config.env`, so nothing reaches the real scan API; its results still go into this dashboard's history and to a connected tower.
+
 ## Start the deployment controller
 
 1. Double-click **Start-Controller.cmd**. Keep its window running.
@@ -53,7 +66,7 @@ shared/                   Dashboard design and JSON validation used by both syst
 sample-json/              Single-result and batch examples
 integration-examples/     Continuous AI sender, durable outbox, and integration demo
 capture-service/          Capture button → camera → scan API → controller queue
-scripts/                  Access keys, integration sender, mock device
+scripts/                  Start commands, access keys, integration sender, mock device
 tests/                    Protocol, controller, sender and USB installer tests
 docs/                     Wiring, deployment, integration and verification guides
 .tools/                   Local firmware verification toolchain (ignored by Git)

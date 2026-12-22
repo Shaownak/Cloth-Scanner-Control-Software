@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'integration-examples'))
 from ai_sender import VisionSender
 from camera_drivers import CameraError, NoPreview, make_driver, make_preview
-from inference_client import VERDICT_TO_STATUS, InferenceError, client_from_env, combine
+from inference_client import VERDICT_TO_STATUS, InferenceError, StaticToken, client_from_env, combine
 
 STATUS_LABELS = {1: 'defected', 2: 'good', 3: 'repairable'}
 
@@ -250,17 +250,27 @@ def vision_token():
                          '(no local credentials.json found to read it from).')
 
 
+def check_camera(camera_name, scanner):
+    """The mock camera's placeholder pictures must never be filed as real scans."""
+    if camera_name == 'mock' and not isinstance(scanner.token, StaticToken):
+        raise SystemExit(f'The mock camera cannot be used with the real scan API ({scanner.api_url}): its '
+                         'placeholder pictures would be filed as real scans. Set CAMERA_DRIVER to gphoto2 or '
+                         'sony, or run npm run dev:mock to test without a camera.')
+
+
 def main():
+    camera_name = os.environ.get('CAMERA_DRIVER', 'mock')
     try:
         scanner = client_from_env()
     except InferenceError as error:
         raise SystemExit(str(error))
+    check_camera(camera_name, scanner)
     host = os.environ.get('CAPTURE_HOST', '127.0.0.1')
     port = int(os.environ.get('CAPTURE_PORT', '8093'))
     sender = VisionSender(os.environ.get('SERVER_URL', 'http://localhost:8090'), vision_token(),
                           os.environ.get('CAPTURE_OUTBOX', str(HERE / 'data' / 'outbox.sqlite')),
                           source='Camera capture service').start()
-    driver = make_driver(os.environ.get('CAMERA_DRIVER', 'mock'))
+    driver = make_driver(camera_name)
     preview = make_preview(driver)
     service = CaptureService(driver, scanner, sender, os.environ.get('CAPTURES_DIR', str(HERE / 'captures')),
                              os.environ.get('CAPTURE_TOKEN'), preview)
