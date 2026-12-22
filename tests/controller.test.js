@@ -41,6 +41,9 @@ test('HTTP authentication scopes, automatic AI delivery, heartbeat, and inbox ar
     assert.equal((await request('/api/control','vision','POST',{action:'resume'})).status,401);
     assert.equal((await request('/api/inspections','operator','POST',{cloth_id:'manual',status:1})).status,401);
     assert.equal((await request('/api/vision/heartbeat','device','POST',{})).status,401);
+    // Localhost skip sign-in returns the operator key only from the controller computer itself.
+    const local=await (await fetch(base+'/api/local-signin',{method:'POST'})).json();
+    assert.equal(local.operator_token,app.keys.operator_token);
     assert.equal((await request('/api/vision/heartbeat','vision','POST',{source:'Camera AI'})).status,200);
     assert.equal(app.store.overview().vision.heartbeat_online,true);
     assert.equal((await request('/api/inspections','vision','POST',{cloth_id:'api-1',status:2})).status,201);

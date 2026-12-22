@@ -11,7 +11,7 @@ import {espHeader} from '../../shared/esp-config.js';
 import { bodyJSON,json,staticFile } from '../../shared/http.js';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
-export function createController({dataDir=process.env.DATA_DIR || path.join(root,'working-software/data'),inbox=process.env.INBOX_DIR || path.join(root,'working-software/vision-inbox'),deviceId=process.env.DEVICE_ID || 'table-01'}={}) {
+export function createController({dataDir=process.env.DATA_DIR || path.join(root,'working-software/data'),inbox=process.env.INBOX_DIR || path.join(root,'working-software/vision-inbox'),deviceId=process.env.DEVICE_ID || 'table-01',captureUrl=process.env.CAPTURE_URL || 'http://127.0.0.1:8093'}={}) {
   if(!/^[a-zA-Z0-9_-]{1,40}$/.test(deviceId)) throw new Error('DEVICE_ID must contain 1–40 letters, digits, underscores or hyphens.');
   fs.mkdirSync(dataDir,{recursive:true}); fs.mkdirSync(inbox,{recursive:true});
   for(const name of ['processed','failed']) fs.mkdirSync(path.join(inbox,name),{recursive:true});
@@ -22,6 +22,14 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
     const token=(req.headers.authorization || '').replace(/^Bearer /,'');
     const ok=roles.some(role=>{const expected=keys[`${role}_token`];return Buffer.byteLength(token)===Buffer.byteLength(expected)&&timingSafeEqual(Buffer.from(token),Buffer.from(expected));});
     if(!ok) throw Object.assign(new Error('An authorized API key is required.'),{status:401});
+  }
+  const captureBase=captureUrl.replace(/\/$/,'');
+  async function proxyCapture(res,route,method) {
+    // Forwards the dashboard's capture trigger to the camera computer's capture service.
+    try {
+      const upstream=await fetch(captureBase+route,{method,headers:{...(process.env.CAPTURE_TOKEN?{Authorization:`Bearer ${process.env.CAPTURE_TOKEN}`}:{}),...(method==='POST'?{'Content-Type':'application/json'}:{})},...(method==='POST'?{body:'{}'}:{}),signal:AbortSignal.timeout(5000)});
+      return json(res,upstream.status,await upstream.json());
+    } catch {return json(res,502,{error:'The capture service is not reachable. Start capture-service/capture_service.py on the camera computer.'});}
   }
   const server=http.createServer(async(req,res)=>{
     try {
@@ -34,10 +42,17 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
         }
         if(route==='/api/device/report' && req.method==='POST') {auth(req,['device']);return json(res,200,store.report(await bodyJSON(req)));}
         if(route==='/api/vision/heartbeat' && req.method==='POST') {auth(req,['vision']);return json(res,200,store.visionHeartbeat(await bodyJSON(req)));}
+        if(route==='/api/local-signin' && req.method==='POST') {
+          // Same localhost trust as the USB installer: anyone at this computer can already read credentials.json.
+          if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)) throw Object.assign(new Error('Skip works only in a browser on the controller computer. Enter the operator key instead.'),{status:403});
+          return json(res,200,{operator_token:keys.operator_token});
+        }
         if(route==='/api/inspections' && req.method==='POST') {
           auth(req,['vision']); const result=store.ingest(await bodyJSON(req),'AI server / HTTP',req.headers['idempotency-key']); return json(res,result.duplicate?200:201,result);
         }
         auth(req,['operator']);
+        if(route==='/api/capture' && req.method==='POST') return proxyCapture(res,'/capture','POST');
+        if(route==='/api/capture/status' && req.method==='GET') return proxyCapture(res,'/status','GET');
         if(route.startsWith('/api/firmware/')){
           requireLocalUSB(req);
           if(route==='/api/firmware/tools'&&req.method==='GET'){const ips=[...new Set(Object.values(os.networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address))];return json(res,200,{...firmware.tools(),device_id:deviceId,lan_urls:ips.map(ip=>`http://${ip}:${server.address().port}`)});}
