@@ -20,7 +20,7 @@
 - `captured_at`: optional parseable date/time; use ISO 8601 with timezone.
 - `defects`: optional array, up to 100 entries. Contents are preserved as metadata; the controller does not infer a category or validate defect coordinates.
 
-Additional fields are retained. Unknown classifications are rejected, never treated as good. A low-confidence `status:2` still means green; thresholding is your vision system's responsibility. The scanner-table illustration is illustrative and does not place defects using uploaded coordinates.
+Additional fields are retained. The capture service uses this to store `verdict_code` (the scan API's code, which is numbered differently from `status`), `photo_file`, and `faces` with the full front and back replies; each of its `defects` entries names the `face` it was found on. Unknown classifications are rejected, never treated as good. A low-confidence `status:2` still means green; thresholding is your vision system's responsibility. The scanner-table illustration is illustrative and does not place defects using uploaded coordinates.
 
 Accepted batch forms are `[result1,result2]` and `{"schema_version":1,"cloths":[result1,result2]}`. At most 100 results and 256 KB per request/file. Validation is atomic: a bad row rejects the whole batch before queueing anything.
 
@@ -72,6 +72,12 @@ All require the operator bearer key.
 | POST | `/api/control` | `{"action":"resume"}`, `pause`, `clear`, or `settings` |
 | POST | `/api/control` | `{"action":"settings","display_ms":3000}` |
 | GET | `/api/export` | Full inspection history, including source and progress |
+| POST | `/api/capture` | Photograph the next face: a new cloth's front, or the waiting cloth's back |
+| POST | `/api/capture/cancel` | Drop the cloth that is waiting for its back photo |
+| GET | `/api/capture/status` | Capture state, current face, last result and undelivered count |
+| GET | `/api/capture/stream` | Live camera frames, each a 4-byte big-endian length and then the image |
+
+The capture routes forward to the capture service (`CAPTURE_URL`, default `http://127.0.0.1:8093`) and return 502 when it is not running, or 409 when a photo is already being processed.
 
 Resume requires a fresh ESP32 report. Clear requires a paused line. Status counts represent all valid received results, including queued/cancelled rows; progress shows which were processed.
 

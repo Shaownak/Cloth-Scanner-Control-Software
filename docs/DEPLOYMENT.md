@@ -42,6 +42,8 @@ Environment settings:
 | `DATA_DIR` | `working-software/data` | Persistent keys and SQLite |
 | `INBOX_DIR` | `working-software/vision-inbox` | Vision folder |
 | `SIM_PORT` | `8091` | Independent simulator port |
+| `CAPTURE_URL` | `http://127.0.0.1:8093` | Capture service used by the dashboard's Capture button |
+| `CAPTURE_TOKEN` | unset | Bearer key for the capture service, if one is set there |
 
 ## 2. Configure and flash the ESP32
 
@@ -92,11 +94,24 @@ For a common-negative DC tower, a suitable relay's COM can receive the fused pos
 
 `RELAY_ACTIVE_LOW true` energizes a channel with LOW and releases it with HIGH. Set it to `false` for active-high drivers. Add appropriate external inactive-state pulls on driver inputs, consistent with their voltage ratings, so reset/boot floating pins cannot energize a lamp. Software initialization alone does not guarantee a power-on transient is prevented. A bare relay coil requires a transistor interface and flyback suppression.
 
-The dashboard's Pause button is a network command, not a safety-rated emergency stop. Fit a physical isolation/stop circuit if the table requires one. No motors, scanner triggering, buzzer, repair actuation, or physical lamp feedback are included in this version.
+The dashboard's Pause button is a network command, not a safety-rated emergency stop. Fit a physical isolation/stop circuit if the table requires one. The capture service triggers the camera; no motors, buzzer, repair actuation, or physical lamp feedback are included in this version.
 
-## 4. Start the line
+The [wiring diagram](tower-light-wiring.pdf) shows these connections for a 4-channel relay board and a 24 V tower. Before connecting the full system, upload `relay_test/relay_test.ino` and send `0`, `1`, `2` and `x` in Serial Monitor to check each light. The sketch numbers its lights differently from the main software; the wiring is the same.
 
-Connect the AI sender as described in [AI integration](AI-INTEGRATION.md). Wait for **ESP32 connected** and select **Start line** once. Each subsequent cloth result is received from the AI process and sent to the ESP32 automatically, even with the dashboard browser closed. Queue capacity is 1,000 unprocessed results. The ESP32 polls roughly every 400 ms, applies one classification, and immediately reports its output. The controller holds that inspection for the selected duration (1–30 seconds, default 3 seconds), then advances the queue. Actual switch timing includes network/poll latency. Adjacent results of the same category may keep the same lamp continuously on.
+## 4. Set up the capture service
+
+On the PC connected to the camera:
+
+1. Install Python 3.10 or newer and run `pip install -r capture-service/requirements.txt`.
+2. Create `capture-service/config.env` and `capture-service/secrets/upload-key.json` as described in [the capture service guide](../capture-service/README.md#connecting-the-real-scan-api). Git does not carry these files, so create them on each PC.
+3. Set the camera's USB mode to **PC Remote** and connect it. On Windows, the `sony` driver also needs the `sony-capture` program from that guide.
+4. Run `npm run dev` to start the controller and capture service together, or `npm run api` for the capture service alone.
+
+**Start-Capture-Service.cmd** uses the mock camera unless `CAMERA_DRIVER` is set, and the service refuses to run a mock camera against the real scan API. The Docker image contains only the controller; run the capture service outside Docker and set `CAPTURE_URL` for the container.
+
+## 5. Start the line
+
+Start the capture service, or connect another AI sender as described in [AI integration](AI-INTEGRATION.md). Wait for **ESP32 connected** and select **Start line** once. Each subsequent cloth result is received from the AI process and sent to the ESP32 automatically, even with the dashboard browser closed. Queue capacity is 1,000 unprocessed results. The ESP32 polls roughly every 400 ms, applies one classification, and immediately reports its output. The controller holds that inspection for the selected duration (1–30 seconds, default 3 seconds), then advances the queue. Actual switch timing includes network/poll latency. Adjacent results of the same category may keep the same lamp continuously on.
 
 Between cloths, all outputs turn off on the next successful poll. The running line waits for the next AI result and processes it automatically. **Pause & lights off** interrupts the active result while retaining pending ones; use Start line to continue the pending queue. Interrupted results do not replay automatically. Clear pending queue is available only while paused and preserves the cancelled rows in history. To retry an interrupted result, have the AI/integration process explicitly submit it again with a new submission key.
 

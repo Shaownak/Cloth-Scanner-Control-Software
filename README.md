@@ -14,6 +14,8 @@ Double-click **Start-Simulation.cmd**, then open **http://localhost:8091**. Uplo
 
 For a command-line start, run `npm run simulate`. Node.js **24 or newer** is required and is already present on this computer. There are no npm dependencies to install.
 
+See [WORKFLOW.md](WORKFLOW.md) for the complete path from button press to light, how to run a session, and how to work on the code.
+
 ## Terminal commands
 
 Run these in this folder. **Ctrl+C** stops everything the command started.
@@ -67,7 +69,9 @@ sample-json/              Single-result and batch examples
 integration-examples/     Continuous AI sender, durable outbox, and integration demo
 capture-service/          Capture button → camera → scan API → controller queue
 scripts/                  Start commands, access keys, integration sender, mock device
-tests/                    Protocol, controller, sender and USB installer tests
+tests/                    Protocol, controller, capture, sender and USB installer tests
+relay_test/               Bench test sketch for the relays and tower light
+WORKFLOW.md               Operating and development workflow
 docs/                     Wiring, deployment, integration and verification guides
 .tools/                   Local firmware verification toolchain (ignored by Git)
 videos/                   Main software and simulator demonstration MP4s
@@ -86,7 +90,7 @@ Both videos show actual software interfaces. See [video details](videos/README.m
 
 ## Verify and deploy
 
-`npm test` runs the controller and protocol checks. `npm run mock-esp` runs an explicitly labelled software device for integration testing; stop it before connecting the real ESP32. The [verification guide](docs/VERIFICATION.md) includes hardware acceptance steps.
+`npm test` runs the controller and protocol checks, and `python3 tests/capture_service_test.py` the camera and scan API checks. `npm run mock-esp` runs an explicitly labelled software device for integration testing; stop it before connecting the real ESP32. The [verification guide](docs/VERIFICATION.md) includes hardware acceptance steps.
 
 Docker deployment is included: `docker compose up -d --build`, then `docker compose exec cloth-controller node scripts/show-keys.js`. Data and vision input persist in the mounted folders. Keep port 8090 on a trusted local network: this version uses authenticated HTTP over LAN, without TLS. Do not expose it directly to the public Internet.
 

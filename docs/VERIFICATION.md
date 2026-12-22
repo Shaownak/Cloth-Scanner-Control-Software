@@ -26,6 +26,16 @@ Sign in and start the line, then run `integration-examples/continuous_flow_examp
 
 An automated HTTP test also supplies three per-cloth predictions, verifies red/green/yellow commands and acknowledgements in order, and confirms the line keeps waiting for future cloths. No browser or file upload participates. Run `python tests/ai_sender_test.py` for four additional sender tests: persistent retries after restart, full queue/auth/server failure retention, invalid-result preservation for review, and submission ID conflicts.
 
+`python3 tests/capture_service_test.py` runs 15 tests of the capture service against a mock scan API:
+
+- Front and back become one result; a failed back is retaken without repeating the front; a cancelled cloth sends nothing.
+- Every scan code and the rule for combining two faces. Errors and missing codes never become a good result.
+- Upload and scan retries reuse the same capture ID; expired upload tokens are renewed.
+- Only JPEG photos are sent, and the mock camera is refused with the real scan API.
+- Live view, one capture at a time, and the capture key.
+
+Against the real services, the scan API login and the Google key's upload permission were checked without scanning anything. **A complete scan with the real camera and scan API has not been verified yet.**
+
 These checks do not validate physical wiring, relay polarity, power-on behavior, or lamp operation. Docker configuration is included but was not run on this computer.
 
 ## Hardware acceptance sequence
@@ -40,5 +50,11 @@ These checks do not validate physical wiring, relay polarity, power-on behavior,
 8. Stop the server, disable the access point, or remove the ESP32 network connection while green is lit: outputs must release, with the watchdog providing a maximum ~4.5-second unrenewed lease. A dashboard disconnect means output is unconfirmed until reported again.
 9. Restart the controller: it must start paused, preserve history/pending results, and avoid replaying an interrupted result.
 10. Submit an unknown status such as 9: it must be rejected without adding a good result or energizing a new output.
+
+11. Scan a cloth known to be good on both faces: only green must light.
+12. Scan a cloth with an obvious defect on the back only: only red must light, and history must show one result for the cloth.
+13. Disconnect the network and capture a front: the dashboard must show the failure, and no light may come on.
+
+Ask the AI team to activate a test bundle before steps 11–13, because these are real scans.
 
 Record these results for the actual table before production use. No lamp sensor or relay-contact feedback is present, so a stuck contact/broken lamp will require inspection or added hardware feedback.

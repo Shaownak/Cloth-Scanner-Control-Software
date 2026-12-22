@@ -2,6 +2,10 @@
 
 No user uploads files to the live software. The AI process generates one JSON object after each cloth prediction and sends it automatically. The simulator still accepts manual files for visual testing.
 
+## Built-in producer: the capture service
+
+`capture-service/` is a ready-made AI producer. It photographs both faces of a cloth, has the scan API inspect them, and submits one combined result with the durable sender described below. Use it when the camera is connected to the table PC; see [its guide](../capture-service/README.md) and the [workflow](../WORKFLOW.md). The rest of this page is for connecting a different AI process.
+
 ## Version 1 transport
 
 Because the AI transport is not yet specified, version 1 uses HTTP:
@@ -68,4 +72,4 @@ Start line arms the running table once. It then waits for each future AI result 
 
 The table handling cycle must accommodate this display duration plus polling/network latency. FIFO delivery does not discard earlier results, so faster AI arrivals accumulate in the queue. The feed monitor shows pending count and oldest waiting age. This version does not control cloth movement or release the next cloth; synchronize those operations with inspection completion if the tower must identify the cloth physically on the table.
 
-When you choose the final AI protocol, an existing JSON fetch endpoint or MQTT feed can be integrated with an adapter. This version implements the documented HTTP path and does not claim to be connected to a real AI server until you configure and run its sender.
+When you choose the final AI protocol, an existing JSON fetch endpoint or MQTT feed can be integrated with an adapter. This version implements the documented HTTP path. It is connected to a real AI server only once you configure and run the capture service or your own sender.
