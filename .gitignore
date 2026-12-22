@@ -20,3 +20,6 @@ videos/main-software-frames/
 videos/main-demo-data/
 ai-outbox.sqlite*
 __pycache__/
+capture-service/config.env
+capture-service/secrets/*
+!capture-service/secrets/.gitkeep

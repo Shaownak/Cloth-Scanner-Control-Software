@@ -29,7 +29,7 @@ The controller starts **paused** every time it restarts. It preserves queued res
 
 ## Camera capture (Sony a7 IV)
 
-`capture-service/` turns a button press into a classified result: it triggers the camera, sends the photo to your inference API, and submits the returned classification to the controller, which drives the ESP32 and tower as usual. Run `python capture-service/capture_service.py` on the computer connected to the camera (**Start-Capture-Service.cmd** on Windows) and press the dashboard's **📷 Capture cloth** button. With no camera or inference API attached, the default mock camera plus `python capture-service/mock_inference_server.py` (**Start-Mock-Inference.cmd**) exercises the complete flow. See [capture-service/README.md](capture-service/README.md).
+`capture-service/` turns two button presses into a classified result: it photographs the front and then the back of a cloth, sends each photo to the Cloth Scanner scan API, and submits the combined verdict to the controller, which drives the ESP32 and tower as usual. Run `python capture-service/capture_service.py` on the computer connected to the camera (**Start-Capture-Service.cmd** on Windows) and press the dashboard's **📷 Capture front** button, then **📷 Capture back**. With no camera or scan API login, the default mock camera plus `python capture-service/mock_inference_server.py` (**Start-Mock-Inference.cmd**) exercises the complete flow. See [capture-service/README.md](capture-service/README.md).
 
 ## JSON format
 
@@ -52,7 +52,7 @@ working-software/vision-inbox/  Vision files; processed/ and failed/ archives
 shared/                   Dashboard design and JSON validation used by both systems
 sample-json/              Single-result and batch examples
 integration-examples/     Continuous AI sender, durable outbox, and integration demo
-capture-service/          Capture button → camera → inference API → controller queue
+capture-service/          Capture button → camera → scan API → controller queue
 scripts/                  Access keys, integration sender, mock device
 tests/                    Protocol, controller, sender and USB installer tests
 docs/                     Wiring, deployment, integration and verification guides

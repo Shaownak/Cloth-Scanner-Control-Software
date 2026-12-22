@@ -130,8 +130,9 @@ $('localSignin').onclick=async()=>{
 };
 $('configForm').onsubmit=e=>{e.preventDefault();try{const config=normalizeESPConfig(Object.fromEntries(new FormData(e.target)));download('table_config.h',espHeader(config));notify('table_config.h downloaded. Copy it to esp-code/include/.');}catch(error){notify(error.message,true);}};
 function initCapture(){
-  const button=$('captureButton');button.classList.remove('hidden');
-  const reset=()=>{button.disabled=false;button.textContent='📷 Capture cloth';};
+  const button=$('captureButton'),cancel=$('cancelCloth');button.classList.remove('hidden');
+  // Each cloth is two photos: the front, then the back once the operator has flipped it.
+  const reset=s=>{const back=s?.state==='awaiting_back';button.disabled=false;button.textContent=back?'📷 Capture back':'📷 Capture front';cancel.classList.toggle('hidden',!back);};
   // Live camera feed in the inspection workspace; the table illustration returns when no camera is connected.
   const feed=$('cameraFeed'),pen=feed.getContext('2d'),illustration=document.querySelector('.fabric-svg');
   const showFeed=on=>{feed.classList.toggle('hidden',!on);illustration.classList.toggle('hidden',on);};
@@ -173,20 +174,29 @@ function initCapture(){
     setTimeout(streamFeed,watching()?1500:300);
   }
   streamFeed();
-  async function follow(){
+  async function follow(quiet=false){
     try{const s=await api('/api/capture/status');
-      const labels={capturing:'📷 Capturing…',inferring:'🔎 Classifying…',submitting:'↗ Sending…'};
-      if(labels[s.state]){button.textContent=labels[s.state];setTimeout(follow,500);return;}
-      reset();
+      const labels={capturing:`📷 Capturing ${s.face || 'photo'}…`,inferring:`🔎 Scanning ${s.face || 'photo'}…`,submitting:'↗ Sending…'};
+      if(labels[s.state]){button.disabled=true;cancel.classList.add('hidden');button.textContent=labels[s.state];setTimeout(follow,500);return;}
+      reset(s);
+      if(quiet)return;
       if(s.state==='done'&&s.last_result)notify(`${s.last_result.cloth_id} classified: ${s.last_result.status_label}.`);
+      else if(s.state==='awaiting_back')notify(s.message,!!s.error);
       else if(s.state==='failed')notify(s.message || 'Capture failed.',true);
-    }catch(e){reset();notify(e.message,true);}
+    }catch(e){reset();if(!quiet)notify(e.message,true);}
   }
   button.onclick=async()=>{
-    if(button.disabled)return;button.disabled=true;button.textContent='📷 Capturing…';
+    if(button.disabled)return;button.disabled=true;cancel.classList.add('hidden');button.textContent='📷 Capturing…';
     try{await api('/api/capture',{method:'POST',body:'{}'});setTimeout(follow,400);}
-    catch(e){reset();notify(e.message,true);}
+    catch(e){follow(true);notify(e.message,true);}
   };
+  cancel.onclick=async()=>{
+    try{await api('/api/capture/cancel',{method:'POST',body:'{}'});notify('Cloth cancelled. Nothing was sent to the tower.');}
+    catch(e){notify(e.message,true);}
+    follow(true);
+  };
+  // Keeps the button right after a reload, a sign-in or a press on another screen.
+  setInterval(()=>{if(token&&!button.disabled&&!document.hidden)follow(true);},3000);
 }
 function clock(){$('clock').textContent=new Date().toLocaleDateString([],{day:'2-digit',month:'short',year:'numeric'});}clock();setInterval(clock,60000);
 if(live){$('configureESP').classList.remove('hidden');initCapture();firmwareUI=initFirmwareUI({api,notify,download});$('setupView').append($('aiSetup'));$('manualActions').classList.add('hidden');$('manualInput').classList.add('hidden');$('visionFeed').classList.remove('hidden');$('aiSetup').classList.remove('hidden');$('aiEndpoint').textContent=location.origin+'/api/inspections';$('modeBadge').textContent='LIVE CONTROLLER';$('modeBadge').classList.add('live');$('modeLabel').textContent='Continuous AI result stream';$('modeDescription').textContent='AI server → ESP32 → tower light';$('processorLabel').firstChild.textContent='ESP32 controller';$('runTitle').textContent='Table line control';$('totalNote').textContent='All results received · lifetime';$('runHint').textContent='Start once. Every new AI result then processes automatically; the browser can stay closed.';$('outputCaption').textContent='ESP REPORTED OUTPUT';$('footerLabel').textContent='Version 1.0 · automatic AI feed';$('logout').classList.remove('hidden');$('configForm').elements.server.value=location.origin;changeView('overview');if(!token)$('loginDialog').showModal();poll();}

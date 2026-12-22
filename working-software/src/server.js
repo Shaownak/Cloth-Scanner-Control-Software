@@ -70,6 +70,7 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
         if(route==='/api/capture/stream' && req.method==='GET') return await proxyStream(res);
         if(route==='/api/capture' && req.method==='POST') return proxyCapture(res,'/capture','POST');
         if(route==='/api/capture/status' && req.method==='GET') return proxyCapture(res,'/status','GET');
+        if(route==='/api/capture/cancel' && req.method==='POST') return proxyCapture(res,'/cancel','POST');
         if(route.startsWith('/api/firmware/')){
           requireLocalUSB(req);
           if(route==='/api/firmware/tools'&&req.method==='GET'){const ips=[...new Set(Object.values(os.networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address))];return json(res,200,{...firmware.tools(),device_id:deviceId,lan_urls:ips.map(ip=>`http://${ip}:${server.address().port}`)});}

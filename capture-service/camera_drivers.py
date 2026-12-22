@@ -1,6 +1,6 @@
 """Camera drivers for the capture service. Each capture() returns the saved photo path.
 
-mock     Generates a placeholder image; no hardware needed.
+mock     Saves a placeholder JPEG; no hardware needed.
 gphoto2  Tethered Sony a7 IV over USB on macOS/Linux (install gphoto2 first).
 sony     Sony Camera Remote SDK CLI wrapper for Windows/macOS; build sony-capture
          from the SDK so it prints the saved file path on its last stdout line.
@@ -46,13 +46,13 @@ def reset_gphoto2():
 
 
 class MockCamera:
-    """Writes a generated PNG so the whole pipeline runs with no hardware."""
+    """Saves a small placeholder JPEG so the whole pipeline runs with no hardware."""
     name = 'mock'
 
     def capture(self, out_dir, basename):
         time.sleep(0.2)  # a hint of shutter-and-transfer time
-        path = Path(out_dir) / f'{basename}.png'
-        path.write_bytes(_placeholder_png())
+        path = Path(out_dir) / f'{basename}.jpg'
+        path.write_bytes((Path(__file__).resolve().parent / 'mock_photo.jpg').read_bytes())
         return path
 
 

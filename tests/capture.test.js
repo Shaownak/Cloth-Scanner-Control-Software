@@ -12,6 +12,7 @@ test('the capture routes require the operator key and proxy to the capture servi
     res.setHeader('Content-Type','application/json');
     if(req.method==='POST'&&req.url==='/capture'){res.writeHead(202);res.end(JSON.stringify({accepted:true,cloth_id:'CL-TEST-001',state:'capturing'}));}
     else if(req.method==='GET'&&req.url==='/status'){res.writeHead(200);res.end(JSON.stringify({state:'idle',camera:'mock'}));}
+    else if(req.method==='POST'&&req.url==='/cancel'){res.writeHead(200);res.end(JSON.stringify({cancelled:true,cloth_id:'CL-TEST-001'}));}
     else if(req.method==='GET'&&req.url==='/preview/stream'){res.on('close',onUpstreamClose);res.writeHead(200);res.write(Buffer.from([0,0,0,2,7,8]));}
     else{res.writeHead(404);res.end('{}');}
   });
@@ -29,6 +30,8 @@ test('the capture routes require the operator key and proxy to the capture servi
     assert.equal(started.cloth_id,'CL-TEST-001');
     const status=await (await request('/api/capture/status','operator')).json();
     assert.equal(status.state,'idle');
+    assert.equal((await request('/api/capture/cancel','vision','POST')).status,401);
+    assert.equal((await (await request('/api/capture/cancel','operator','POST')).json()).cancelled,true);
     assert.equal((await request('/api/capture/stream',null)).status,401);
     // The upstream never ends: frames must arrive while it is still open.
     const stream=await request('/api/capture/stream','operator');assert.equal(stream.status,200);
