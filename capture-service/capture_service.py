@@ -6,6 +6,7 @@ See capture-service/README.md for configuration and the inference contract.
 """
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -19,7 +20,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'integration-examples'))
 from ai_sender import VisionSender
-from camera_drivers import CameraError, make_driver
+from camera_drivers import CameraError, NoPreview, make_driver, make_preview
 from inference_client import InferenceError, classify
 
 STATUS_LABELS = {1: 'defected', 2: 'good', 3: 'repairable'}
@@ -32,13 +33,14 @@ class BusyError(Exception):
 class CaptureService:
     """One capture cycle at a time: camera → inference → durable submission."""
 
-    def __init__(self, driver, inference_url, sender, captures_dir, token=None):
+    def __init__(self, driver, inference_url, sender, captures_dir, token=None, preview=None):
         self.driver = driver
         self.inference_url = inference_url
         self.sender = sender
         self.captures = Path(captures_dir)
         self.captures.mkdir(parents=True, exist_ok=True)
         self.token = token
+        self.preview = preview or NoPreview()
         self.lock = threading.Lock()
         self.sequence = 0
         self.state = {'state': 'idle', 'message': 'Ready to capture.', 'cloth_id': None,
@@ -69,7 +71,11 @@ class CaptureService:
     def _cycle(self, cloth_id):
         photo = None
         try:
-            photo = self.driver.capture(self.captures, cloth_id)
+            self.preview.pause()  # a still capture needs the camera; live view resumes after
+            try:
+                photo = self.driver.capture(self.captures, cloth_id)
+            finally:
+                self.preview.resume()
             self._set(state='inferring', message='Waiting for the inference API…')
             verdict = classify(self.inference_url, photo, cloth_id)
             self._set(state='submitting', message='Saving the result for delivery…')
@@ -102,6 +108,26 @@ class CaptureService:
 
 def make_handler(service):
     class Handler(BaseHTTPRequestHandler):
+        disable_nagle_algorithm = True  # send each live frame immediately
+
+        def _stream(self):
+            """Live frames: 4-byte big-endian length, then image bytes. Length 0 = no camera."""
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            sequence = 0
+            try:
+                while True:
+                    update = service.preview.next_frame(sequence, 1)
+                    if update:
+                        sequence, data = update
+                        self.wfile.write(len(data).to_bytes(4, 'big') + data)
+                    elif service.state['state'] != 'capturing' and not service.preview.frame():
+                        self.wfile.write(bytes(4))
+            except OSError:
+                self.close_connection = True  # viewer left
+
         def _send(self, status, data):
             body = json.dumps(data).encode('utf-8')
             self.send_response(status)
@@ -128,6 +154,23 @@ def make_handler(service):
         def do_GET(self):
             if self.path == '/health':
                 return self._send(200, {'ok': True})
+            if self.path == '/preview':
+                if not self._authorized():
+                    return self._send(401, {'error': 'An authorized capture key is required.'})
+                frame = service.preview.frame()
+                if not frame:
+                    return self._send(404, {'error': 'No live camera frame available.'})
+                data, content_type = frame
+                self.send_response(200)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return self.wfile.write(data)
+            if self.path == '/preview/stream':
+                if not self._authorized():
+                    return self._send(401, {'error': 'An authorized capture key is required.'})
+                return self._stream()
             if self.path != '/status':
                 return self._send(404, {'error': 'Unknown route.'})
             if not self._authorized():
@@ -158,21 +201,27 @@ def main():
     sender = VisionSender(os.environ.get('SERVER_URL', 'http://localhost:8090'), vision_token(),
                           os.environ.get('CAPTURE_OUTBOX', str(HERE / 'data' / 'outbox.sqlite')),
                           source='Camera capture service').start()
-    service = CaptureService(make_driver(os.environ.get('CAMERA_DRIVER', 'mock')),
+    driver = make_driver(os.environ.get('CAMERA_DRIVER', 'mock'))
+    preview = make_preview(driver)
+    service = CaptureService(driver,
                              os.environ.get('INFERENCE_URL', 'http://127.0.0.1:8094/infer'),
                              sender, os.environ.get('CAPTURES_DIR', str(HERE / 'captures')),
-                             os.environ.get('CAPTURE_TOKEN'))
+                             os.environ.get('CAPTURE_TOKEN'), preview)
+    preview.resume()
     server = ThreadingHTTPServer((host, port), make_handler(service))
     print(f'Camera capture service: http://{host}:{port}\n'
           f'Camera driver: {service.driver.name}\n'
           f'Inference API: {service.inference_url}\n'
           f'Controller: {sender.base}\n'
           'Trigger: the dashboard Capture button, or POST /capture.', flush=True)
+    # Treat a normal kill like Ctrl+C so the live view always releases the camera.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        preview.pause()
         server.server_close()
         sender.close()
 

@@ -132,6 +132,47 @@ $('configForm').onsubmit=e=>{e.preventDefault();try{const config=normalizeESPCon
 function initCapture(){
   const button=$('captureButton');button.classList.remove('hidden');
   const reset=()=>{button.disabled=false;button.textContent='📷 Capture cloth';};
+  // Live camera feed in the inspection workspace; the table illustration returns when no camera is connected.
+  const feed=$('cameraFeed'),pen=feed.getContext('2d'),illustration=document.querySelector('.fabric-svg');
+  const showFeed=on=>{feed.classList.toggle('hidden',!on);illustration.classList.toggle('hidden',on);};
+  const watching=()=>!document.hidden&&!$('overviewView').classList.contains('hidden')&&!!token;
+  async function streamFeed(){
+    if(!watching()){setTimeout(streamFeed,300);return;}
+    const abort=new AbortController(),guard=setInterval(()=>{if(!watching())abort.abort();},500);
+    let latest=null,drawing=false;
+    async function draw(){
+      if(drawing)return;drawing=true;
+      while(latest){
+        const data=latest;latest=null;
+        try{const image=await createImageBitmap(new Blob([data]));
+          if(!abort.signal.aborted){if(feed.width!==image.width||feed.height!==image.height){feed.width=image.width;feed.height=image.height;}pen.drawImage(image,0,0);showFeed(true);}
+          image.close();
+        }catch{/* Skip a damaged frame; the next one follows immediately. */}
+      }
+      drawing=false;
+    }
+    try{
+      const response=await fetch('/api/capture/stream',{headers:{Authorization:`Bearer ${token}`},signal:abort.signal});
+      if(!response.ok)throw new Error('offline');
+      const reader=response.body.getReader();let pending=new Uint8Array(0);
+      for(;;){
+        const {done,value}=await reader.read();if(done)break;
+        const joined=new Uint8Array(pending.length+value.length);joined.set(pending);joined.set(value,pending.length);
+        // Each frame is a 4-byte length plus image bytes; zero means no camera. Only the newest frame is drawn.
+        let at=0;const sizes=new DataView(joined.buffer);
+        while(joined.length-at>=4){
+          const size=sizes.getUint32(at);if(joined.length-at-4<size)break;
+          if(size)latest=joined.slice(at+4,at+4+size);else{latest=null;showFeed(false);}
+          at+=4+size;
+        }
+        pending=joined.slice(at);draw();
+      }
+    }catch{/* Reconnect below. */}
+    clearInterval(guard);abort.abort();
+    if(watching())showFeed(false);
+    setTimeout(streamFeed,watching()?1500:300);
+  }
+  streamFeed();
   async function follow(){
     try{const s=await api('/api/capture/status');
       const labels={capturing:'📷 Capturing…',inferring:'🔎 Classifying…',submitting:'↗ Sending…'};

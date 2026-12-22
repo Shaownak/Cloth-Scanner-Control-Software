@@ -7,10 +7,12 @@ import path from 'node:path';
 import {createController} from '../working-software/src/server.js';
 
 test('the capture routes require the operator key and proxy to the capture service',async()=>{
+  let onUpstreamClose;const upstreamClosed=new Promise(resolve=>{onUpstreamClose=resolve;});
   const stub=http.createServer((req,res)=>{
     res.setHeader('Content-Type','application/json');
     if(req.method==='POST'&&req.url==='/capture'){res.writeHead(202);res.end(JSON.stringify({accepted:true,cloth_id:'CL-TEST-001',state:'capturing'}));}
     else if(req.method==='GET'&&req.url==='/status'){res.writeHead(200);res.end(JSON.stringify({state:'idle',camera:'mock'}));}
+    else if(req.method==='GET'&&req.url==='/preview/stream'){res.on('close',onUpstreamClose);res.writeHead(200);res.write(Buffer.from([0,0,0,2,7,8]));}
     else{res.writeHead(404);res.end('{}');}
   });
   await new Promise(resolve=>stub.listen(0,'127.0.0.1',resolve));
@@ -27,6 +29,14 @@ test('the capture routes require the operator key and proxy to the capture servi
     assert.equal(started.cloth_id,'CL-TEST-001');
     const status=await (await request('/api/capture/status','operator')).json();
     assert.equal(status.state,'idle');
+    assert.equal((await request('/api/capture/stream',null)).status,401);
+    // The upstream never ends: frames must arrive while it is still open.
+    const stream=await request('/api/capture/stream','operator');assert.equal(stream.status,200);
+    const reader=stream.body.getReader();
+    assert.deepEqual([...(await reader.read()).value],[0,0,0,2,7,8]);
+    await reader.cancel();await upstreamClosed;
+    const open=await request('/api/capture/stream','operator');assert.equal(open.status,200);
+    stub.closeAllConnections();
     await new Promise(resolve=>stub.close(resolve));
     assert.equal((await request('/api/capture','operator','POST')).status,502);
   }finally{await app.close();stub.close();fs.rmSync(dir,{recursive:true,force:true});}

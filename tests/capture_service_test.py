@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'capture-service'))
 sys.path.insert(0, str(ROOT / 'integration-examples'))
 from ai_sender import VisionSender
-from camera_drivers import CameraError, MockCamera
+from camera_drivers import CameraError, MockCamera, MockPreview
 from capture_service import BusyError, CaptureService, make_handler
 
 
@@ -76,12 +76,17 @@ class CaptureServiceTest(unittest.TestCase):
         self.server.server_close()
         self.temp.cleanup()
 
-    def service(self, camera=None, token=None):
+    def service(self, camera=None, token=None, preview=None):
         outbox = Path(self.temp.name) / f'outbox-{len(self.senders)}.sqlite'
         sender = VisionSender(self.base, 'test-vision-key-0123456789', outbox).start()
         self.senders.append(sender)
         return CaptureService(camera or MockCamera(), self.base + '/infer', sender,
-                              Path(self.temp.name) / 'captures', token)
+                              Path(self.temp.name) / 'captures', token, preview)
+
+    def serve(self, handler):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, f'http://127.0.0.1:{server.server_port}'
 
     def finish(self, service, timeout=5):
         deadline = time.monotonic() + timeout
@@ -126,6 +131,33 @@ class CaptureServiceTest(unittest.TestCase):
         broken = self.service(BrokenCamera())
         broken.trigger()
         self.assertEqual(self.finish(broken)['state'], 'failed')
+
+    def test_preview_serves_a_frame_with_mock_camera_and_404_without_one(self):
+        with_feed = self.service(preview=MockPreview())
+        server, base = self.serve(make_handler(with_feed))
+        try:
+            with urllib.request.urlopen(base + '/preview', timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers['Content-Type'], 'image/png')
+                self.assertTrue(response.read().startswith(b'\x89PNG'))
+            with urllib.request.urlopen(base + '/preview/stream', timeout=5) as stream:
+                for _ in range(2):  # consecutive frames over one open connection
+                    size = int.from_bytes(stream.read(4), 'big')
+                    self.assertTrue(stream.read(size).startswith(b'\x89PNG'))
+        finally:
+            server.shutdown()
+            server.server_close()
+        without_feed = self.service()  # NoPreview default: dashboard keeps its illustration
+        server, base = self.serve(make_handler(without_feed))
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(base + '/preview', timeout=3)
+            self.assertEqual(missing.exception.code, 404)
+            with urllib.request.urlopen(base + '/preview/stream', timeout=5) as stream:
+                self.assertEqual(stream.read(4), bytes(4))  # zero length = no camera
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_http_trigger_requires_the_capture_key_when_configured(self):
         service = self.service(token='capture-test-token-0123456789')

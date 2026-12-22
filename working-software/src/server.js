@@ -2,6 +2,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Store } from './store.js';
@@ -31,6 +33,20 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
       return json(res,upstream.status,await upstream.json());
     } catch {return json(res,502,{error:'The capture service is not reachable. Start capture-service/capture_service.py on the camera computer.'});}
   }
+  const streams=new Set();
+  async function proxyStream(res) {
+    // Passes live camera frames straight through; ends when either side disconnects.
+    const abort=new AbortController(); streams.add(abort); res.on('close',()=>abort.abort());
+    const connect=setTimeout(()=>abort.abort(),4000);
+    try {
+      const upstream=await fetch(captureBase+'/preview/stream',{headers:process.env.CAPTURE_TOKEN?{Authorization:`Bearer ${process.env.CAPTURE_TOKEN}`}:{},signal:abort.signal});
+      clearTimeout(connect);
+      if(!upstream.ok) {await upstream.body?.cancel();return json(res,502,{error:'No live camera stream available.'});}
+      res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      await pipeline(Readable.fromWeb(upstream.body),res);
+    } catch {if(res.headersSent) res.destroy(); else json(res,502,{error:'The capture service is not reachable.'});}
+    finally {clearTimeout(connect);streams.delete(abort);}
+  }
   const server=http.createServer(async(req,res)=>{
     try {
       const url=new URL(req.url,'http://localhost'); const route=url.pathname;
@@ -51,6 +67,7 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
           auth(req,['vision']); const result=store.ingest(await bodyJSON(req),'AI server / HTTP',req.headers['idempotency-key']); return json(res,result.duplicate?200:201,result);
         }
         auth(req,['operator']);
+        if(route==='/api/capture/stream' && req.method==='GET') return await proxyStream(res);
         if(route==='/api/capture' && req.method==='POST') return proxyCapture(res,'/capture','POST');
         if(route==='/api/capture/status' && req.method==='GET') return proxyCapture(res,'/status','GET');
         if(route.startsWith('/api/firmware/')){
@@ -102,7 +119,7 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
     }
   }
   const watcher=setInterval(watchInbox,1000); watcher.unref();
-  return {server,store,keys,firmware,close:async()=>{clearInterval(ticker);clearInterval(watcher);await new Promise(resolve=>server.close(resolve));await firmware.waitForIdle();store.close();}};
+  return {server,store,keys,firmware,close:async()=>{clearInterval(ticker);clearInterval(watcher);for(const stream of streams)stream.abort();await new Promise(resolve=>server.close(resolve));await firmware.waitForIdle();store.close();}};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const app=createController(); const port=Number(process.env.PORT || 8090); const host=process.env.HOST || '0.0.0.0';

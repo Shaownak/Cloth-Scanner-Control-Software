@@ -75,6 +75,15 @@ with a `.pending-inference.txt` marker and **nothing is submitted** — an uncla
 cloth never becomes a green light. `mock_inference_server.py` implements this contract
 with random verdicts.
 
+## Live view
+
+`GET /preview/stream` sends live frames over one open connection: a 4-byte big-endian
+length, then the image bytes. A zero length means no camera frame is available, and the
+dashboard shows its table illustration instead. The dashboard reads this through the
+controller's `/api/capture/stream`. `GET /preview` returns a single current frame.
+The `gphoto2` and `mock` drivers provide live view; `sony` does not yet. Live view
+pauses while a photo is taken.
+
 ## Files it writes
 
 - `captures/CL-….png|.jpg` — every photo taken
