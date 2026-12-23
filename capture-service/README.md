@@ -24,6 +24,19 @@ fails, the front is kept and the next press retakes only the back. **✕ Cancel 
 drops a cloth that is waiting for its back; nothing is sent for it. A cloth still
 waiting for its back is forgotten when the service restarts.
 
+## Testing without a camera
+
+**🖼 Upload front / back**, beside the Capture button, scans an image file instead of
+taking a photo. Everything after the camera is the same: the image is uploaded to
+Google, scanned, combined with the other face and sent to the tower. Camera photos and
+uploaded images can be mixed, and the same image can be used for both faces.
+
+JPEG files are sent unchanged, up to 40 MB. The browser converts other images it can
+open, such as PNG, to JPEG first. No camera has to be connected: keep `CAMERA_DRIVER` at
+`gphoto2` or `sony` (as `npm run dev` does), because `mock` is refused with the real
+scan API. With the real scan API, uploaded test images count as real scans in the active
+bundle. In `CL-….result.json`, each face's `source` is `camera` or `upload`.
+
 ## Run it
 
 Start the controller first. Then, on the computer connected to the camera:
@@ -126,13 +139,13 @@ fixed focus, AC power, auto-sleep off.
     "filename": "CL-20261222-143005-001_front.jpg", "image_width": 6000, "image_height": 4000}
 ```
 
-The scan replies `201` with `verdict_code`, which is translated to the controller's codes:
+The scan replies `201` with `verdict_code`. The controller and ESP32 use the same codes:
 
 | `verdict_code` | Meaning | Controller status | Light |
 | --- | --- | --- | --- |
-| 0 | OK | 2 (good) | Green |
-| 1 | Repairable | 3 (repairable) | Yellow |
-| 2 | Non-repairable | 1 (defected) | Red |
+| 0 | OK | 0 (good) | Green |
+| 1 | Repairable | 1 (repairable) | Yellow |
+| 2 | Non-repairable | 2 (defected) | Red |
 | 3, missing or anything else | Error | none | none |
 
 Front and back combine by the first rule that matches: either face 2 → red; either
@@ -159,6 +172,8 @@ Each step is tried up to five times. Only JPEG photos are sent.
 `mock_inference_server.py` implements both calls with random verdicts. Set
 `MOCK_VERDICTS=0,2` to force a repeating sequence of codes, or
 `MOCK_OMIT_VERDICT_CODE=1` to imitate a server that does not send `verdict_code` yet.
+It answers at once; `MOCK_SECONDS=4` makes each upload and scan take 4 seconds, to see the
+scan window's animations.
 
 ## Live view
 
@@ -186,6 +201,15 @@ which proxies to this service (controller env `CAPTURE_URL`, default
 ```bash
 curl -X POST http://127.0.0.1:8093/capture
 ```
+
+To send an image file instead of using the camera, post the JPEG to `/upload`:
+
+```bash
+curl -X POST -H "Content-Type: image/jpeg" --data-binary @cloth.jpg http://127.0.0.1:8093/upload
+```
+
+With several tables, add `?table=TABLE_ID` to `/capture` or `/upload`. Both photos of a cloth
+must name the same table; the result then lights that table only.
 
 One photo is processed at a time; a second press during a cycle returns `409`.
 `POST /cancel` drops the cloth waiting for its back. `GET /status` reports

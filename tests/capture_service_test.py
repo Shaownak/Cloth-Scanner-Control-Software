@@ -132,19 +132,19 @@ class CaptureServiceTest(unittest.TestCase):
         back_id, status = self.press(service)
         self.assertEqual(back_id, cloth_id)
         self.assertEqual(status['state'], 'done')
-        self.assertEqual(status['last_result']['status'], 1)
+        self.assertEqual(status['last_result']['status'], 'defected')
         self.assertEqual(status['last_result']['status_label'], 'defected')
         for face in ('front', 'back'):
             self.assertTrue((service.captures / f'{cloth_id}_{face}.jpg').exists())
             self.assertTrue((service.captures / f'{cloth_id}_{face}.capture.json').exists())
         saved = json.loads((service.captures / f'{cloth_id}.result.json').read_text())
-        self.assertEqual((saved['cloth_id'], saved['status'], saved['verdict_code']), (cloth_id, 1, 2))
+        self.assertEqual((saved['cloth_id'], saved['status'], saved['verdict_code']), (cloth_id, 'defected', 2))
         self.assertEqual(saved['faces']['front']['verdict_code'], 0)
         self.assertEqual(saved['faces']['back']['verdict_code'], 2)
         self.assertTrue(all(defect['face'] == 'back' for defect in saved['defects']) and saved['defects'])
         sent = self.delivered()
         self.assertEqual(len(sent), 1)
-        self.assertEqual((sent[0]['cloth_id'], sent[0]['status']), (cloth_id, 1))
+        self.assertEqual((sent[0]['cloth_id'], sent[0]['status']), (cloth_id, 'defected'))
         # Each photo was uploaded once, under date/capture_id_filename, then scanned by that address.
         self.assertEqual([scan['filename'] for scan in self.api.scans], [f'{cloth_id}_front.jpg', f'{cloth_id}_back.jpg'])
         for upload, scan in zip(self.api.uploads, self.api.scans):
@@ -181,7 +181,7 @@ class CaptureServiceTest(unittest.TestCase):
         self.assertEqual(self.inspections, [])
         _, status = self.press(service)
         self.assertEqual(status['state'], 'done')
-        self.assertEqual(status['last_result']['status'], 3)  # front 0 + back 1 → repairable/yellow
+        self.assertEqual(status['last_result']['status'], 'repairable')  # front 0 + back 1 → repairable/yellow
         self.assertEqual([scan['filename'] for scan in self.api.scans],
                          [f'{cloth_id}_front.jpg', f'{cloth_id}_back.jpg', f'{cloth_id}_back-2.jpg'])
         self.assertEqual(len({scan['capture_id'] for scan in self.api.scans}), 3)
@@ -200,6 +200,27 @@ class CaptureServiceTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(self.inspections, [])
 
+    def test_both_photos_and_the_result_belong_to_one_table(self):
+        service = self.service()
+        image = (ROOT / 'capture-service' / 'mock_photo.jpg').read_bytes()
+        with self.assertRaises(ValueError):
+            service.trigger(image, 'bad table')
+        service.trigger(image, 'esp-aabbccddeeff')
+        self.assertEqual(self.finish(service)['table'], 'esp-aabbccddeeff')
+        with self.assertRaisesRegex(BusyError, 'another table'):
+            service.trigger(image, 'table-01')  # the back of this cloth must not come from another table
+        service.trigger(image, 'esp-aabbccddeeff')
+        self.assertEqual(self.finish(service)['state'], 'done')
+        deadline = time.time() + 5
+        while not self.inspections and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.inspections[0]['table_id'], 'esp-aabbccddeeff')
+        self.assertIs(self.inspections[0]['hold_light'], True)
+        faces = service.status()['last_result']['faces']
+        self.assertEqual(sorted(faces), ['back', 'front'])
+        self.assertEqual(set(faces['front']) - {'defect_keys', 'detection_count', 'inference_time_s', 'photo_file',
+                                                'shape_check', 'source', 'status', 'verdict_code'}, set())
+
     def test_one_capture_at_a_time_and_camera_failure(self):
         service = self.service(SlowCamera())
         service.trigger()
@@ -212,10 +233,30 @@ class CaptureServiceTest(unittest.TestCase):
         broken.trigger()
         self.assertEqual(self.finish(broken)['state'], 'failed')
 
+    def test_uploaded_images_replace_the_camera_for_either_face(self):
+        self.api.verdicts = [1, 0]
+        service = self.service(BrokenCamera())  # no camera attached
+        image = (ROOT / 'capture-service' / 'mock_photo.jpg').read_bytes()
+        for wrong in (b'', b'\x89PNG\r\n\x1a\n'):
+            with self.assertRaises(ValueError):
+                service.trigger(wrong)
+        self.assertEqual(service.status()['state'], 'idle')  # a refused file starts nothing
+        cloth_id = service.trigger(image)
+        self.assertEqual(self.finish(service)['state'], 'awaiting_back')
+        self.assertEqual(self.press(service)[1]['state'], 'awaiting_back')  # the camera fails; the front is kept
+        self.assertEqual(service.trigger(image), cloth_id)
+        status = self.finish(service)
+        self.assertEqual((status['state'], status['last_result']['status']), ('done', 'repairable'))
+        self.assertEqual((service.captures / f'{cloth_id}_front.jpg').read_bytes(), image)
+        self.assertEqual([upload['size'] for upload in self.api.uploads], [len(image)] * 2)
+        sent = self.delivered()
+        self.assertEqual((len(sent), sent[0]['status']), (1, 'repairable'))
+        self.assertEqual({face['source'] for face in sent[0]['faces'].values()}, {'upload'})
+
     # --- scan API rules ----------------------------------------------------
 
     def test_codes_map_to_lights_and_combine_by_the_first_matching_rule(self):
-        self.assertEqual(VERDICT_TO_STATUS, {0: 2, 1: 3, 2: 1})  # OK→green, repairable→yellow, non-repairable→red
+        self.assertEqual(VERDICT_TO_STATUS, {0: 'good', 1: 'repairable', 2: 'defected'})  # OK→green, repairable→yellow, non-repairable→red
         for codes, expected in (([0, 0], 0), ([0, 1], 1), ([1, 0], 1), ([0, 2], 2), ([2, 1], 2), ([2, 3], 2),
                                 ([2, None], 2), ([0, 3], 3), ([1, 3], 3), ([0, None], 3), ([0, 7], 3),
                                 ([0, True], 3), ([], 3)):
@@ -235,7 +276,7 @@ class CaptureServiceTest(unittest.TestCase):
         self.api.verdicts = [2]
         self.api.scan_replies = [('drop', None), (409, {'detail': 'capture is already processing'})]
         result = self.client().scan(self.photo())
-        self.assertEqual((result['verdict_code'], result['status']), (2, 1))
+        self.assertEqual((result['verdict_code'], result['status']), (2, 'defected'))
         self.assertEqual(len(self.api.scans), 3)
         self.assertEqual(len({scan['capture_id'] for scan in self.api.scans}), 1)
         self.assertEqual(len(self.api.uploads), 1)
@@ -332,6 +373,48 @@ class CaptureServiceTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_http_upload_checks_the_key_type_size_and_content(self):
+        service = self.service(BrokenCamera(), token='capture-test-token-0123456789')
+        http_server, base = serve(make_handler(service))
+        image = (ROOT / 'capture-service' / 'mock_photo.jpg').read_bytes()
+
+        def upload(data, **headers):
+            headers = {'Authorization': 'Bearer capture-test-token-0123456789', 'Content-Type': 'image/jpeg',
+                       **{key.replace('_', '-'): value for key, value in headers.items()}}
+            request = urllib.request.Request(base + '/upload?table=table-01', data=data, method='POST', headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+
+        try:
+            self.assertEqual(upload(image, Authorization='Bearer wrong'), 401)
+            self.assertEqual(upload(image, Content_Type='text/plain'), 415)
+            self.assertEqual(upload(b'not a photo'), 400)
+            self.assertEqual(upload(b'', Content_Length=str(41 * 1024 * 1024)), 413)
+            self.assertEqual(service.status()['state'], 'idle')
+            self.assertEqual(upload(image), 202)
+            self.assertEqual(self.finish(service)['state'], 'awaiting_back')
+            self.assertEqual(service.status()['table'], 'table-01')
+            self.assertEqual(service.status()['step'], 'scanning')
+
+            def photo(name, key='capture-test-token-0123456789'):
+                request = urllib.request.Request(f'{base}/photo?name={name}', headers={'Authorization': f'Bearer {key}'})
+                try:
+                    with urllib.request.urlopen(request, timeout=3) as response:
+                        return response.read()
+                except urllib.error.HTTPError as error:
+                    return error.code
+            name = service.status()['photo']
+            self.assertEqual(photo(name), image)
+            self.assertEqual(photo(name, 'wrong'), 401)
+            for other in ('..%2Fcapture_service.py', name.replace('front', 'back'), name + '.txt', ''):
+                self.assertEqual(photo(other), 404)
+        finally:
+            http_server.shutdown()
+            http_server.server_close()
 
     def test_http_trigger_and_cancel_require_the_capture_key_when_configured(self):
         service = self.service(token='capture-test-token-0123456789')

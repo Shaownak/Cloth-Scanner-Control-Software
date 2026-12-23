@@ -25,8 +25,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MOCK_URL = 'http://127.0.0.1:8094'
 GOOGLE_UPLOAD_URL = 'https://storage.googleapis.com'
-# Scan API code → controller status: 1 = defected/red, 2 = good/green, 3 = repairable/yellow.
-VERDICT_TO_STATUS = {0: 2, 1: 3, 2: 1}
+# Scan API code → class: green, yellow, red. The controller and ESP32 use the same codes.
+VERDICT_TO_STATUS = {0: 'good', 1: 'repairable', 2: 'defected'}
 ALLOWED_NAME = re.compile(r'[A-Za-z0-9._-]+')
 KEPT_FIELDS = ('verdict', 'shape_check', 'result', 'detection_count', 'panel_id', 'bundle_id',
                'sequence_no', 'inference_time_s')
@@ -133,8 +133,10 @@ class ScanClient:
         self.scan_timeout, self.upload_timeout = scan_timeout, upload_timeout
         self.tries, self.retry_wait = tries, retry_wait
 
-    def scan(self, photo_path):
-        """Upload one photo and return its verdict. Raises InferenceError on any failure."""
+    def scan(self, photo_path, uploaded=None):
+        """Upload one photo and return its verdict. Raises InferenceError on any failure.
+
+        `uploaded` is called once the photo is uploaded and its inspection starts."""
         photo = Path(photo_path)
         try:
             data = photo.read_bytes()
@@ -144,6 +146,8 @@ class ScanClient:
             raise InferenceError(f'{photo.name} is not a JPEG. The scan API accepts JPEG photos only.')
         identity = self._identity(photo)
         self._upload(data, identity)
+        if uploaded:
+            uploaded()
         verdict = self._scan(data, identity)
         return {**verdict, 'capture_id': identity['capture_id'], 'image_url': identity['image_url'],
                 'photo_file': photo.name}

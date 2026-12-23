@@ -4,9 +4,12 @@ Two separate systems for your first cloth scanner table: a browser simulator and
 
 | Vision status | Classification | Tower output | Default ESP32 GPIO |
 | --- | --- | --- | --- |
-| `1` | Defected | Red | 25 |
-| `2` | Good / non-defected | Green | 26 |
-| `3` | Repairable | Yellow | 27 |
+| `0` | Good / OK | Green | 26 |
+| `1` | Repairable | Yellow | 27 |
+| `2` | Defected / non-repairable | Red | 25 |
+| `3` or anything else | Error, or not fully checked | None: rejected, lights stay off | |
+
+These are the scan API's `verdict_code` values; the controller and ESP32 use the same numbers.
 
 ## Start the simulator
 
@@ -33,10 +36,14 @@ Run these in this folder. **Ctrl+C** stops everything the command started.
 
 1. Double-click **Start-Controller.cmd**. Keep its window running.
 2. Open **http://localhost:8090** and sign in with the **operator key** printed in the window. Alternatively, run `npm run keys` to see all three keys.
-3. Connect the ESP32 to this computer with a USB data cable. Open **Configure ESP32**, enter your 2.4 GHz Wi-Fi name/password, controller LAN address, GPIO pins, and relay polarity. The software inserts its device key automatically.
-4. Select **Build firmware**, then **Refresh ports**, select your ESP32's COM port, check the replacement confirmation, and select **Upload to ESP32**. Local build tools are installed on this computer; on a fresh Windows installation, run **Setup-ESP32-Tools.cmd** first. See [USB setup](docs/USB-SETUP.md).
+3. Connect the ESP32 to this computer with a USB data cable and open **Configure ESP32**. On a fresh computer, first run `npm run setup:usb` once (Windows: **Setup-ESP32-Tools.cmd**) and restart the controller.
+4. For a new board, select **Prepare board** once. Then choose your 2.4 GHz Wi-Fi, enter the password and select **Save**. The board tests the Wi-Fi, remembers it and connects by itself from then on. See [Connect an ESP32](docs/USB-SETUP.md).
 5. Connect the three output pins to a suitable driver and the signal tower. The dashboard shows **ESP32 connected** when the device reports back.
 6. Connect the AI process using `integration-examples/ai_sender.py`. It submits each prediction automatically through the API; the ESP32 continuously fetches the next result. Select **Start line** once to arm processing. New cloths then process without any user upload and without an open browser.
+
+**More than one table?** Set up each ESP32 the same way and choose **New table**. Every table has its own name, queue and Start/Pause, and each browser remembers which table it is for. See [Several tables](docs/USB-SETUP.md#several-tables).
+
+No 2.4 GHz Wi-Fi? The board can take its light codes over the USB cable instead: see [usb_light](usb_light/README.md).
 
 The live dashboard shows an **AI result feed**, connection status, controls, and history. Its operator key cannot submit cloth results. The separate vision key belongs in the AI process. The controller service can run directly on the AI server, so the ESP32 fetches JSON from that server. See [continuous AI integration](docs/AI-INTEGRATION.md).
 
@@ -49,16 +56,16 @@ The controller starts **paused** every time it restarts. It preserves queued res
 ## JSON format
 
 ```json
-{"schema_version":1,"cloth_id":"CL-001","status":1,"confidence":0.97}
+{"schema_version":1,"cloth_id":"CL-001","status":2,"confidence":0.97}
 ```
 
-Only `cloth_id` and `status` are required. `status` accepts `1`, `2`, `3`, their string equivalents, or `defected`, `good`, `repairable`. `non-defected` is also accepted as good. Optional `confidence` is 0–1. Files may contain one result, an array of results, or `{"cloths":[...]}`. The maximum is 100 results and 256 KB per file. See [JSON and API details](docs/PROTOCOL.md).
+Only `cloth_id` and `status` are required. `status` accepts `0`, `1`, `2`, their string equivalents, or `good`, `repairable`, `defected`. `ok` and `non-defected` are also accepted as good, and `non-repairable` as defected. Optional `confidence` is 0–1. Files may contain one result, an array of results, or `{"cloths":[...]}`. The maximum is 100 results and 256 KB per file. See [JSON and API details](docs/PROTOCOL.md).
 
 ## Folder map
 
 ```text
-esp-code/                 ESP32 PlatformIO project and configuration template
-arduino_ide/              Arduino IDE sketch, firmware copy and settings template
+esp-code/                 ESP32 firmware source and the ready-made release files
+arduino_ide/              Arduino IDE sketch and firmware copy (optional)
 simulation/               Independent simulator server
 working-software/src/     Live controller, authentication, queue, SQLite history
 working-software/public/  Deployment dashboard mode
@@ -73,13 +80,13 @@ tests/                    Protocol, controller, capture, sender and USB installe
 relay_test/               Bench test sketch for the relays and tower light
 WORKFLOW.md               Operating and development workflow
 docs/                     Wiring, deployment, integration and verification guides
-.tools/                   Local firmware verification toolchain (ignored by Git)
+.tools/                   USB tools installed by npm run setup:usb (ignored by Git)
 videos/                   Main software and simulator demonstration MP4s
 ```
 
 The interfaces share their design and validation rules, while their state and outputs remain independent.
 
-For Arduino IDE, open `arduino_ide/arduino_ide.ino` and follow [its upload instructions](arduino_ide/README.md). Download your private configuration from the controller or copy/edit the configuration template before uploading.
+The dashboard installs the firmware itself. Arduino IDE is optional: see [its instructions](arduino_ide/README.md).
 
 ## Demonstration videos
 
@@ -90,10 +97,10 @@ Both videos show actual software interfaces. See [video details](videos/README.m
 
 ## Verify and deploy
 
-`npm test` runs the controller and protocol checks, and `python3 tests/capture_service_test.py` the camera and scan API checks. `npm run mock-esp` runs an explicitly labelled software device for integration testing; stop it before connecting the real ESP32. The [verification guide](docs/VERIFICATION.md) includes hardware acceptance steps.
+`npm test` runs the controller and protocol checks, and `python3 tests/capture_service_test.py` the camera and scan API checks. `npm run mock-esp` runs an explicitly labelled software device for integration testing (with several tables, add `-- "Table name"`); stop it before connecting the real ESP32. The [verification guide](docs/VERIFICATION.md) includes hardware acceptance steps.
 
 Docker deployment is included: `docker compose up -d --build`, then `docker compose exec cloth-controller node scripts/show-keys.js`. Data and vision input persist in the mounted folders. Keep port 8090 on a trusted local network: this version uses authenticated HTTP over LAN, without TLS. Do not expose it directly to the public Internet.
 
-The built-in USB installer requires the desktop controller opened at localhost on the computer physically connected to the ESP32. The supplied Docker image supports operation and monitoring; it does not include the USB toolchain. Flash with the desktop installer or the manual PlatformIO workflow before deploying to Docker.
+USB setup needs the desktop controller, opened at localhost on the computer the ESP32 is plugged into. The Docker image supports operation and monitoring, but not USB setup.
 
-Firmware targets the classic **ESP32 DevKit / WROOM-32**, using the pinned [PlatformIO esp32dev board](https://docs.platformio.org/en/stable/boards/espressif32/esp32dev.html) and [ArduinoJson 7](https://arduinojson.org/v7/api/json/deserializejson/). Other ESP32 variants need their board definition and output pins adjusted.
+Firmware targets the classic **ESP32 DevKit / WROOM-32**. Other ESP32 variants need their own build and output pins.

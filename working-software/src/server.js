@@ -1,16 +1,16 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Store } from './store.js';
 import { credentials } from './credentials.js';
-import { FirmwareManager,requireLocalUSB } from './firmware.js';
-import {espHeader} from '../../shared/esp-config.js';
-import { bodyJSON,json,staticFile } from '../../shared/http.js';
+import { FirmwareManager,lanAddresses,requireLocalUSB } from './firmware.js';
+import { startDiscovery } from './discovery.js';
+import { OFF_CODE } from '../../shared/protocol.js';
+import { bodyJSON,bodyPhoto,json,staticFile } from '../../shared/http.js';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
 export function createController({dataDir=process.env.DATA_DIR || path.join(root,'working-software/data'),inbox=process.env.INBOX_DIR || path.join(root,'working-software/vision-inbox'),deviceId=process.env.DEVICE_ID || 'table-01',captureUrl=process.env.CAPTURE_URL || 'http://127.0.0.1:8093'}={}) {
@@ -18,20 +18,49 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
   fs.mkdirSync(dataDir,{recursive:true}); fs.mkdirSync(inbox,{recursive:true});
   for(const name of ['processed','failed']) fs.mkdirSync(path.join(inbox,name),{recursive:true});
   const keys=credentials(dataDir); const store=new Store(path.join(dataDir,'controller.sqlite'),{deviceId});
-  const firmware=new FirmwareManager({root,dataDir,deviceId,deviceToken:keys.device_token});
-  const routes={'/':path.join(root,'shared/dashboard.html'),'/app.js':path.join(root,'shared/dashboard.js'),'/style.css':path.join(root,'shared/style.css'),'/responsive.css':path.join(root,'shared/responsive.css'),'/protocol.js':path.join(root,'shared/protocol.js'),'/esp-config.js':path.join(root,'shared/esp-config.js'),'/firmware-ui.js':path.join(root,'shared/firmware-ui.js'),'/mode.js':path.join(root,'working-software/public/mode.js')};
+  const firmware=new FirmwareManager({root,boards:store});
+  const routes={'/':path.join(root,'shared/dashboard.html'),'/app.js':path.join(root,'shared/dashboard.js'),'/style.css':path.join(root,'shared/style.css'),'/responsive.css':path.join(root,'shared/responsive.css'),'/protocol.js':path.join(root,'shared/protocol.js'),'/firmware-ui.js':path.join(root,'shared/firmware-ui.js'),'/scan-window.js':path.join(root,'shared/scan-window.js'),'/mode.js':path.join(root,'working-software/public/mode.js')};
   function auth(req,roles) {
     const token=(req.headers.authorization || '').replace(/^Bearer /,'');
     const ok=roles.some(role=>{const expected=keys[`${role}_token`];return Buffer.byteLength(token)===Buffer.byteLength(expected)&&timingSafeEqual(Buffer.from(token),Buffer.from(expected));});
     if(!ok) throw Object.assign(new Error('An authorized API key is required.'),{status:401});
   }
+  const same=(a,b)=>Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+  // Each board has its own key. A table without one still uses the shared device key.
+  const tableKey=table=>table.token || keys.device_token;
+  function deviceAuth(req,id) {
+    const token=(req.headers.authorization || '').replace(/^Bearer /,''),table=typeof id==='string'&&store.table(id);
+    if(table&&same(token,tableKey(table)))return 'table';
+    const waiting=typeof id==='string'&&store.boardWaiting(id);
+    if(waiting&&same(token,waiting.token))return 'new';
+    if(!table&&[keys.device_token,...store.tables().map(tableKey)].some(key=>same(token,key)))throw Object.assign(new Error('Unknown device ID.'),{status:403});
+    throw Object.assign(new Error('An authorized API key is required.'),{status:401});
+  }
+  // While a board is being set up, the table it belongs to (or may belong to) cannot start.
+  function setupTouches(id) {
+    const {board}=firmware.state,owner=board&&store.tableByChip(board.chip);
+    // A board nobody has linked yet may be the one of any table without a linked board.
+    return !board||firmware.target===id||(owner?owner.id===id:!store.table(id).chip);
+  }
+  // Lines that a USB step could disturb: a known board's own table, or any running line for a board not checked yet.
+  const linesAtRisk=port=>{const {board}=firmware.state,known=board&&(!port||port===firmware.state.port);return store.tables().filter(t=>!t.paused&&(!known||setupTouches(t.id))).map(t=>t.name);};
   const captureBase=captureUrl.replace(/\/$/,'');
-  async function proxyCapture(res,route,method) {
-    // Forwards the dashboard's capture trigger to the camera computer's capture service.
+  async function proxyCapture(res,route,method,photo) {
+    // Forwards the dashboard's capture trigger, or an uploaded photo, to the camera computer's capture service.
     try {
-      const upstream=await fetch(captureBase+route,{method,headers:{...(process.env.CAPTURE_TOKEN?{Authorization:`Bearer ${process.env.CAPTURE_TOKEN}`}:{}),...(method==='POST'?{'Content-Type':'application/json'}:{})},...(method==='POST'?{body:'{}'}:{}),signal:AbortSignal.timeout(5000)});
+      const upstream=await fetch(captureBase+route,{method,headers:{...(process.env.CAPTURE_TOKEN?{Authorization:`Bearer ${process.env.CAPTURE_TOKEN}`}:{}),...(method==='POST'?{'Content-Type':photo?'image/jpeg':'application/json'}:{})},...(method==='POST'?{body:photo || '{}'}:{}),signal:AbortSignal.timeout(photo?60000:5000)});
       return json(res,upstream.status,await upstream.json());
     } catch {return json(res,502,{error:'The capture service is not reachable. Start capture-service/capture_service.py on the camera computer.'});}
+  }
+  async function proxyPhoto(res,name) {
+    if(!/^CL-[0-9-]{1,40}_(front|back)(-[0-9]{1,3})?\.jpg$/.test(name || '')) return json(res,404,{error:'This photo is not available.'});
+    let photo;
+    try {
+      const upstream=await fetch(`${captureBase}/photo?name=${encodeURIComponent(name)}`,{headers:process.env.CAPTURE_TOKEN?{Authorization:`Bearer ${process.env.CAPTURE_TOKEN}`}:{},signal:AbortSignal.timeout(20000)});
+      if(!upstream.ok) {await upstream.body?.cancel();return json(res,404,{error:'This photo is not available.'});}
+      photo=Buffer.from(await upstream.arrayBuffer());
+    } catch {return json(res,502,{error:'The capture service is not reachable.'});}
+    res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':photo.length,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'});res.end(photo);
   }
   const streams=new Set();
   async function proxyStream(res) {
@@ -53,10 +82,16 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
       if(route==='/api/health' && req.method==='GET') return json(res,200,{ok:true,version:'1.0.0'});
       if(route.startsWith('/api/')) {
         if(route==='/api/device/command' && req.method==='GET') {
-          auth(req,['device']); if(url.searchParams.get('device_id')!==deviceId) throw Object.assign(new Error('Unknown device ID.'),{status:403});
-          return json(res,200,store.command());
+          const id=url.searchParams.get('device_id');
+          if(deviceAuth(req,id)==='new') return json(res,200,{command_id:'setup',status:'off',status_code:OFF_CODE,cloth_id:null,lease_ms:4500,reason:'setup'});
+          return json(res,200,store.command(id));
         }
-        if(route==='/api/device/report' && req.method==='POST') {auth(req,['device']);return json(res,200,store.report(await bodyJSON(req)));}
+        if(route==='/api/device/report' && req.method==='POST') {
+          const report=await bodyJSON(req);
+          // A board reports only after it saved its new settings, so this also completes a setup whose cable was pulled early.
+          if(deviceAuth(req,report?.device_id)==='new') store.finishBoard(true);
+          return json(res,200,store.report(report));
+        }
         if(route==='/api/vision/heartbeat' && req.method==='POST') {auth(req,['vision']);return json(res,200,store.visionHeartbeat(await bodyJSON(req)));}
         if(route==='/api/local-signin' && req.method==='POST') {
           // Same localhost trust as the USB installer: anyone at this computer can already read credentials.json.
@@ -67,28 +102,35 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
           auth(req,['vision']); const result=store.ingest(await bodyJSON(req),'AI server / HTTP',req.headers['idempotency-key']); return json(res,result.duplicate?200:201,result);
         }
         auth(req,['operator']);
+        const captureRoute=to=>`${to}?table=${encodeURIComponent(store.resolve(url.searchParams.get('table')).id)}`;
         if(route==='/api/capture/stream' && req.method==='GET') return await proxyStream(res);
-        if(route==='/api/capture' && req.method==='POST') return proxyCapture(res,'/capture','POST');
+        if(route==='/api/capture' && req.method==='POST') return await proxyCapture(res,captureRoute('/capture'),'POST');
+        if(route==='/api/capture/upload' && req.method==='POST') {const target=captureRoute('/upload');return await proxyCapture(res,target,'POST',await bodyPhoto(req));}
+        if(route==='/api/capture/photo' && req.method==='GET') return await proxyPhoto(res,url.searchParams.get('name'));
         if(route==='/api/capture/status' && req.method==='GET') return proxyCapture(res,'/status','GET');
         if(route==='/api/capture/cancel' && req.method==='POST') return proxyCapture(res,'/cancel','POST');
         if(route.startsWith('/api/firmware/')){
           requireLocalUSB(req);
-          if(route==='/api/firmware/tools'&&req.method==='GET'){const ips=[...new Set(Object.values(os.networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address))];return json(res,200,{...firmware.tools(),device_id:deviceId,lan_urls:ips.map(ip=>`http://${ip}:${server.address().port}`)});}
-          if(route==='/api/firmware/ports'&&req.method==='GET')return json(res,200,{ports:await firmware.ports()});
-          if(route==='/api/firmware/state'&&req.method==='GET')return json(res,200,firmware.publicState());
-          if(route==='/api/firmware/config'&&req.method==='POST')return json(res,200,{filename:'table_config.h',content:espHeader(firmware.config(await bodyJSON(req)))});
-          if((route==='/api/firmware/build'||route==='/api/firmware/upload')&&req.method==='POST'){
-            if(!store.paused)throw Object.assign(new Error('Pause the line before building or uploading firmware.'),{status:409});
-            const settings=await bodyJSON(req);
-            if(!store.paused)throw Object.assign(new Error('Pause the line before building or uploading firmware.'),{status:409});
-            return json(res,202,route==='/api/firmware/build'?firmware.startBuild(settings):await firmware.startUpload(settings));
+          if(route==='/api/firmware/state'&&req.method==='GET'){
+            await firmware.refreshPorts();
+            return json(res,200,{...firmware.publicState(),running:linesAtRisk(),tables:store.summaries(),addresses:lanAddresses().map(ip=>`http://${ip}:${server.address().port}`)});
+          }
+          const step={'/api/firmware/check':'check','/api/firmware/prepare':'prepare','/api/firmware/save':'save'}[route];
+          if(step&&req.method==='POST'){
+            const input=await bodyJSON(req);
+            // Opening the USB port can restart the board. If it might be running a line, the operator decides.
+            const running=step==='check'&&input.confirm_restart===true?[]:linesAtRisk(input.port);
+            if(running.length)throw Object.assign(new Error(`Pause ${running.join(' and ')} before setting up this ESP32.`),{status:409});
+            return json(res,202,firmware[step](input));
           }
         }
-        if(route==='/api/overview' && req.method==='GET') return json(res,200,store.overview());
-        if(route==='/api/control' && req.method==='POST') {const b=await bodyJSON(req);if(b.action==='resume'&&firmware.busy())throw Object.assign(new Error('Wait for the firmware operation to finish before starting the line.'),{status:409});return json(res,200,store.control(b.action,b.display_ms));}
+        if(route==='/api/overview' && req.method==='GET') return json(res,200,store.overview(url.searchParams.get('table')));
+        if(route==='/api/tables/rename' && req.method==='POST') {const b=await bodyJSON(req);store.rename(b.table_id,b.name);return json(res,200,{tables:store.summaries()});}
+        if(route==='/api/tables/remove' && req.method==='POST') {const b=await bodyJSON(req);store.remove(b.table_id);return json(res,200,{tables:store.summaries()});}
+        if(route==='/api/control' && req.method==='POST') {const b=await bodyJSON(req);if(b.action==='resume'&&firmware.busy()&&setupTouches(store.resolve(b.table_id).id))throw Object.assign(new Error('Wait for the ESP32 setup to finish before starting the line.'),{status:409});return json(res,200,store.control(b.action,b.display_ms,b.table_id,b.cloth_id));}
         if(route==='/api/export' && req.method==='GET') {
           res.setHeader('Content-Disposition','attachment; filename="cloth-inspections.json"');
-          return json(res,200,store.db.prepare('SELECT * FROM inspections ORDER BY id').all().map(x=>({...x,payload:JSON.parse(x.payload)})));
+          return json(res,200,store.exportAll());
         }
         return json(res,404,{error:'Unknown API route or method.'});
       }
@@ -96,7 +138,9 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
       return await staticFile(res,route,routes);
     } catch(e) {if(!res.headersSent) json(res,e.status || 400,{error:e.message});}
   });
-  server.requestTimeout=10000; server.headersTimeout=10000; server.keepAliveTimeout=5000;
+  server.requestTimeout=60000; /* A 20 MB photo upload can be slow over Wi-Fi. */ server.headersTimeout=10000; server.keepAliveTimeout=5000;
+  let stopDiscovery=()=>{};
+  server.on('listening',()=>{const {address,port}=server.address();stopDiscovery=startDiscovery({host:address==='::'?'0.0.0.0':address,port,keyFor:id=>{const table=store.table(id);return store.boardWaiting(id)?.token || (table?tableKey(table):null);}});});
   const ticker=setInterval(()=>store.tick(),100); ticker.unref();
   function watchInbox() {
     for(const name of fs.readdirSync(inbox).filter(x=>x.endsWith('.json')).sort()) {
@@ -120,11 +164,14 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
     }
   }
   const watcher=setInterval(watchInbox,1000); watcher.unref();
-  return {server,store,keys,firmware,close:async()=>{clearInterval(ticker);clearInterval(watcher);for(const stream of streams)stream.abort();await new Promise(resolve=>server.close(resolve));await firmware.waitForIdle();store.close();}};
+  return {server,store,keys,firmware,close:async()=>{clearInterval(ticker);clearInterval(watcher);stopDiscovery();for(const stream of streams)stream.abort();
+    // Running requests may finish, but a board that lost power mid-request would keep its connection open forever.
+    const giveUp=setTimeout(()=>server.closeAllConnections(),2000);await new Promise(resolve=>server.close(resolve));clearTimeout(giveUp);
+    await firmware.waitForIdle();store.close();}};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const app=createController(); const port=Number(process.env.PORT || 8090); const host=process.env.HOST || '0.0.0.0';
-  app.server.listen(port,host,()=>console.log(`Cloth table controller: http://localhost:${port}\nESP32 server URL: http://YOUR_COMPUTER_LAN_IP:${port}\nDevice ID: ${app.store.deviceId}\nThe line starts paused. Run npm run keys to view the three access keys.\nKeep this service on a trusted local network.`));
-  const shutdown=async()=>{app.store.stop('Controller shutting down.');await app.close();process.exit(0);};
+  app.server.listen(port,host,()=>console.log(`Cloth table controller: http://localhost:${port}\nESP32 server URL: http://YOUR_COMPUTER_LAN_IP:${port}\nTables: ${app.store.tables().map(t=>t.name).join(', ')}\nEvery line starts paused. Run npm run keys to view the three access keys.\nKeep this service on a trusted local network.`));
+  const shutdown=async()=>{app.store.stopAll('Controller shutting down.');await app.close();process.exit(0);};
   process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
 }

@@ -57,8 +57,8 @@ class VisionSender:
         if not isinstance(result, dict) or not isinstance(result.get('cloth_id'), str) or not result['cloth_id'].strip():
             raise ValueError('Each prediction needs cloth_id and status.')
         value = result.get('status')
-        if isinstance(value, bool) or value not in (1, 2, 3, '1', '2', '3', 'defected', 'good', 'repairable'):
-            raise ValueError('Use status 1 = red, 2 = green, 3 = yellow.')
+        if isinstance(value, bool) or value not in (0, 1, 2, '0', '1', '2', 'good', 'repairable', 'defected'):
+            raise ValueError('Use status 0 = green, 1 = yellow, 2 = red. Do not submit errors or unchecked cloths.')
         payload = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         if len(payload.encode('utf-8')) > 262144:
             raise ValueError('A result cannot exceed 256 KB.')

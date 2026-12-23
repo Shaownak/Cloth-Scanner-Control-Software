@@ -14,6 +14,7 @@ import os
 import random
 import socket
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -90,7 +91,7 @@ class MockScanApi:
             return 201, reply
 
 
-def make_handler(api, quiet=True):
+def make_handler(api, quiet=True, seconds=0):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, data):
             body = json.dumps(data).encode('utf-8')
@@ -107,6 +108,7 @@ def make_handler(api, quiet=True):
 
         def do_POST(self):
             data = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            time.sleep(seconds)
             url = urllib.parse.urlsplit(self.path)
             parts = url.path.strip('/').split('/')
             if len(parts) == 6 and parts[:4] == ['upload', 'storage', 'v1', 'b'] and parts[5] == 'o':
@@ -140,7 +142,8 @@ if __name__ == '__main__':
     port = int(os.environ.get('MOCK_INFER_PORT', '8094'))
     forced = [int(code) for code in os.environ.get('MOCK_VERDICTS', '').replace(' ', '').split(',') if code]
     api = MockScanApi(verdicts=forced, omit_verdict_code=os.environ.get('MOCK_OMIT_VERDICT_CODE') == '1')
-    server = ThreadingHTTPServer(('127.0.0.1', port), make_handler(api, quiet=False))
+    server = ThreadingHTTPServer(('127.0.0.1', port), make_handler(
+        api, quiet=False, seconds=float(os.environ.get('MOCK_SECONDS', '0'))))
     print(f'MOCK SCAN API: http://127.0.0.1:{port} — upload + /scans/from-url, '
           f'{"verdicts " + str(forced) + " repeating" if forced else "random verdicts"}, no real model. '
           'Set API_URL in capture-service/config.env to use the real scan API.', flush=True)

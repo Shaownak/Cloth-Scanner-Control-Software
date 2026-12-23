@@ -12,7 +12,7 @@ flowchart LR
     D --> T[Red / green / yellow tower]
 ```
 
-Only one table/device ID is supported per controller instance in version 1. Run the controller service alongside the AI process on its server, or on another reachable local computer. The AI process sends each result automatically to the service, and the ESP32 fetches validated JSON commands continuously from that server. The browser is only for setup, monitoring and line control. USB is used to flash firmware and inspect serial logs; operation uses Wi-Fi. The transport was not specified, so this version uses automatic HTTP delivery and polling; MQTT or an existing AI JSON endpoint would require an adapter once that interface is known.
+One controller serves all tables. Each table has its own ESP32, name, queue and Start/Pause; see [Several tables](USB-SETUP.md#several-tables). Run the controller service alongside the AI process on its server, or on another reachable local computer. The AI process sends each result automatically to the service, and the ESP32 fetches validated JSON commands continuously from that server. The browser is only for setup, monitoring and line control. USB is used to flash firmware and inspect serial logs; operation uses Wi-Fi. The transport was not specified, so this version uses automatic HTTP delivery and polling; MQTT or an existing AI JSON endpoint would require an adapter once that interface is known.
 
 ## 1. Start and connect the controller
 
@@ -25,7 +25,7 @@ npm start
 In a second terminal, run `npm run keys`. These keys are distinct:
 
 - **Operator**: dashboard, history, start/pause, settings.
-- **Device**: fetch commands and report outputs only.
+- **Device**: fetch commands and report outputs only. Each ESP32 gets its own key when you set it up, so removing one table does not affect the others. This shared key is used only by a table whose board has not been set up from the dashboard.
 - **Vision**: automatically submit inspection results and AI liveness heartbeats.
 
 They are randomly generated at first start and stored in `working-software/data/credentials.json`. Environment variables `OPERATOR_TOKEN`, `DEVICE_TOKEN`, `VISION_TOKEN` override the saved keys. Each must be different and at least 24 characters long. Default generated keys work with the dashboard configuration download. Preserve and protect the data folder; do not put credentials in Git or screenshots.
@@ -38,7 +38,7 @@ Environment settings:
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | Listen on LAN interfaces |
 | `PORT` | `8090` | Dashboard and device API port |
-| `DEVICE_ID` | `table-01` | Accepted device identity |
+| `DEVICE_ID` | `table-01` | ID of the first table, used only when the database is created |
 | `DATA_DIR` | `working-software/data` | Persistent keys and SQLite |
 | `INBOX_DIR` | `working-software/vision-inbox` | Vision folder |
 | `SIM_PORT` | `8091` | Independent simulator port |
@@ -49,33 +49,13 @@ Environment settings:
 
 Target board: classic ESP32 DevKit/WROOM-32, 4 MB flash. GPIO 25/26/27 are defaults for this board; do not use this pin map unchanged on an ESP32-C3, S2, S3, or a board with those pins allocated elsewhere.
 
-The main software includes a USB build and upload workflow. Open **http://localhost:8090** on the computer running the desktop controller, connect the ESP32 with a USB data cable, and select **Configure ESP32**. Enter Wi-Fi, controller LAN address, GPIOs and polarity, then select **Build firmware**. The current controller device key is inserted automatically. Keep the line paused during firmware installation.
+Plug the ESP32 into the computer running the desktop controller, open **http://localhost:8090** there and select **Configure ESP32**. A new board needs **Prepare board** once. Then choose the Wi-Fi, enter the password and select **Save**. Wait for **Connected**, power the board at the table and start the line. See [Connect an ESP32](USB-SETUP.md) for the steps, messages and what is stored where.
 
-After a successful build, select **Refresh ports**, choose the ESP32's serial port, check the firmware replacement confirmation, and select **Upload to ESP32**. Follow progress in **Build & upload log**. Wait for the restarted device to report over Wi-Fi, then start the line. Settings changes require another build and upload. See [USB setup and troubleshooting](USB-SETUP.md).
+On a fresh computer, run `npm run setup:usb` once (Windows: **Setup-ESP32-Tools.cmd**), with Python 3.10+ and Internet access. Set `ESP_PYTHON` to use another Python that has pyserial and esptool. USB setup requires the operator key and a browser on the controller computer. LAN dashboard users can monitor the table but cannot set up boards.
 
-The local toolchain is installed in this workspace. On a fresh Windows installation, run **Setup-ESP32-Tools.cmd** with Python 3.10+ and Internet access available. USB setup endpoints require the operator key and a localhost connection; LAN dashboard users can monitor the table but cannot flash USB devices. The selected port belongs to the controller computer, not a remote browser computer. Only one firmware operation runs at a time.
+Allow TCP and UDP on the controller's port (8090) through the firewall. UDP is how a board finds the computer again after its address changed.
 
-For a manual installation, select **Download settings file**, put the downloaded `table_config.h` in `esp-code/include/`, or copy/edit `table_config.example.h`. The template intentionally keeps outputs off if credentials are unconfigured. Build verification passed with both placeholder settings and an isolated configured build using test Wi-Fi credentials. Rebuild with your actual settings before installing.
-
-Install PlatformIO from its official extension or Python package, open `esp-code/`, and use **Build**, **Upload**, and **Monitor**. The command-line equivalent is:
-
-```powershell
-pio run --project-dir esp-code
-pio run --project-dir esp-code --target upload --upload-port COM5
-pio device monitor --port COM5 --baud 115200
-```
-
-Replace COM5 with your board's port. The project pins Espressif32 6.10.0 and ArduinoJson 7.4.2 for repeatable builds.
-
-This workspace also contains a locally installed verification toolchain, which you can use immediately:
-
-```powershell
-$env:PLATFORMIO_CORE_DIR = Join-Path (Get-Location) '.tools\pio-core'
-& '.\.tools\pio-venv\Scripts\python.exe' -m platformio run --project-dir esp-code
-& '.\.tools\pio-venv\Scripts\python.exe' -m platformio run --project-dir esp-code --target upload --upload-port COM5
-```
-
-Serial output prints connection/command status but never API keys or the Wi-Fi password. On Wi-Fi loss, invalid responses, authentication failures, stale reports, or HTTP errors, all outputs turn off. A separate watchdog task enforces the maximum 4.5-second unrenewed output lease even while an HTTP request blocks. The computer considers reports older than five seconds offline and pauses a running line.
+A light survives a short Wi-Fi dropout: it stays on for the rest of its lease, at most 4.5 seconds, enforced by a separate watchdog task even while a request blocks. If the controller answers with an error or an unknown command, all outputs turn off at once. The controller considers reports older than five seconds offline and pauses a running line. Serial output never contains API keys or the Wi-Fi password.
 
 ## 3. Wire the signal tower
 
@@ -96,7 +76,7 @@ For a common-negative DC tower, a suitable relay's COM can receive the fused pos
 
 The dashboard's Pause button is a network command, not a safety-rated emergency stop. Fit a physical isolation/stop circuit if the table requires one. The capture service triggers the camera; no motors, buzzer, repair actuation, or physical lamp feedback are included in this version.
 
-The [wiring diagram](tower-light-wiring.pdf) shows these connections for a 4-channel relay board and a 24 V tower. Before connecting the full system, upload `relay_test/relay_test.ino` and send `0`, `1`, `2` and `x` in Serial Monitor to check each light. The sketch numbers its lights differently from the main software; the wiring is the same.
+The [wiring diagram](tower-light-wiring.pdf) shows these connections for a 4-channel relay board and a 24 V tower. Before connecting the full system, upload `relay_test/relay_test.ino` and send `0`, `1`, `2` and `x` in Serial Monitor to check each light. These are the same codes the main software uses.
 
 ## 4. Set up the capture service
 
@@ -127,6 +107,6 @@ docker compose logs -f cloth-controller
 
 The deployment image runs as a non-root user, has a health check, and restarts unless stopped. Only run one controller process against a given data folder; its connection state is deliberately held in that process. On Linux, ensure the mounted data and inbox folders are writable by container UID 1000. Docker was supplied as configuration but not executed in this workspace.
 
-The supplied Docker image omits the firmware toolchain and USB access. For Docker operation, configure and flash the ESP32 beforehand using the manual workflow with the deployed controller's device key and LAN address. The built-in desktop installer automatically uses its own controller key; preserve that same credentials file if moving the controller to another host. For a non-Windows desktop install, create `.tools/pio-venv` with Python, install `platformio==6.1.18`, or set `PIO_PYTHON` to the full path of a Python interpreter with PlatformIO installed. `PLATFORMIO_CORE_DIR` optionally selects its cache directory.
+The supplied Docker image does not include USB setup, and boards cannot search for a controller inside it. Set the ESP32 up from a desktop installation that uses the same `credentials.json`, and enter the Docker host's address under **More settings**. Keep that address fixed.
 
 For Windows without Docker, keep Start-Controller.cmd running; if unattended operation is needed, configure it to start at login with Windows Task Scheduler. A restarted controller always needs an operator to start the line again. Back up `working-software/data/` when the controller is stopped, including the credentials and database. Keep the service confined to a trusted LAN; HTTP tokens are not encrypted on the wire.

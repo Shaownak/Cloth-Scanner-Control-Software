@@ -1,86 +1,142 @@
+// Sets up an ESP32 plugged into this computer: installs the ready-made firmware from
+// esp-code/release, then sends the Wi-Fi details and access key to the board over USB.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {normalizeESPConfig,espHeader} from '../../shared/esp-config.js';
+import {normalizeESPConfig} from '../../shared/esp-config.js';
 
-export function runTool(executable,args,{env,onData,timeoutMs=300000}={}) {
+const windows=process.platform==='win32';
+export function usbPython(root){return path.join(root,'.tools','usb-venv',windows?'Scripts':'bin',windows?'python.exe':'python');}
+export function runTool(executable,args,{input,onLine,timeoutMs=120000}={}) {
   return new Promise((resolve,reject)=>{
-    const child=spawn(executable,args,{env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']});
-    let output='',timedOut=false;
-    const add=chunk=>{const value=chunk.toString();output=(output+value).slice(-200000);onData?.(value);};
-    child.stdout.on('data',add);child.stderr.on('data',add);
-    const timeout=setTimeout(()=>{timedOut=true;child.kill();},timeoutMs);timeout.unref();
+    const child=spawn(executable,args,{windowsHide:true,shell:false,stdio:['pipe','pipe','pipe'],env:{...process.env,PYTHONUNBUFFERED:'1',PYTHONUTF8:'1'}});
+    let output='',rest='',timedOut=false;
+    const add=chunk=>{output=(output+chunk).slice(-20000);const lines=(rest+chunk).split(/\r?\n|\r/);rest=lines.pop();for(const line of lines)onLine?.(line);};
+    child.stdout.setEncoding('utf8').on('data',add);child.stderr.setEncoding('utf8').on('data',add);
+    child.stdin.on('error',()=>{});child.stdin.end(input===undefined?'':JSON.stringify(input));
+    const timeout=setTimeout(()=>{timedOut=true;child.kill();},timeoutMs);
     child.on('error',error=>{clearTimeout(timeout);reject(error);});
-    child.on('close',code=>{clearTimeout(timeout);if(timedOut)reject(new Error('Firmware tool timed out. Check the USB connection or build tools.'));else resolve({code,output});});
+    child.on('close',code=>{clearTimeout(timeout);if(rest)onLine?.(rest);resolve({code:timedOut?-1:code,output});});
   });
 }
 export function requireLocalUSB(req) {
-  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)) throw Object.assign(new Error('USB firmware setup is available from localhost on the computer running this controller.'),{status:403});
+  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)) throw Object.assign(new Error('Open the dashboard on the computer the ESP32 is plugged into, at http://localhost:8090.'),{status:403});
 }
+export function lanAddresses() {
+  return [...new Set(Object.values(os.networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal&&!x.address.startsWith('169.254.')&&x.netmask!=='255.255.255.255').map(x=>x.address))];
+}
+const conflict=message=>Object.assign(new Error(message),{status:409});
+const PROBLEMS={
+  port_busy:'Another program is using the board. Close Arduino Serial Monitor, or stop usb_esp.py, then check again.',
+  port_lost:'The board was unplugged. Plug it in again.',
+  no_reply:'The board does not answer. If it is new, select Prepare board. Otherwise unplug it, plug it in again and check again.',
+  wifi_not_found:ssid=>`Can’t find the Wi-Fi “${ssid}”. Check the name, that the network has 2.4 GHz, and that the board is close enough.`,
+  wifi_password:ssid=>`“${ssid}” did not accept this password. Check it and save again. A very weak signal can look the same.`,
+  wifi_timeout:ssid=>`Joining “${ssid}” took too long. Move the board closer to the router and save again.`,
+  controller_unreachable:ssid=>`The board joined “${ssid}”, but can’t reach this computer. Put both on the same network, not a guest one, and allow this program through the computer’s firewall.`,
+  controller_refused:()=>'The board reached the address, but this controller did not accept it. Check the computer address under More settings.',
+  not_saved:()=>'The board could not store the settings. Select Prepare board, then save again.',
+  invalid:()=>'The board did not accept these settings. Select Prepare board to update it, then save again.'
+};
 export class FirmwareManager {
-  constructor({root,dataDir,deviceId,deviceToken,runner=runTool,pythonPath}={}) {
-    this.root=root;this.dataDir=dataDir;this.deviceId=deviceId;this.deviceToken=deviceToken;this.runner=runner;
-    this.python=pythonPath || process.env.PIO_PYTHON || path.join(root,'.tools','pio-venv',process.platform==='win32'?'Scripts':'bin',process.platform==='win32'?'python.exe':'python');
-    this.env={...process.env,PLATFORMIO_CORE_DIR:process.env.PLATFORMIO_CORE_DIR || path.join(root,'.tools','pio-core'),PLATFORMIO_SETTING_ENABLE_TELEMETRY:'No'};
-    this.job=null;this.completion=null;
+  constructor({root,boards,runner=runTool,pythonPath}={}) {
+    // `boards` is the store: it hands out each board's ID and key, and keeps them once they work.
+    this.root=root;this.boards=boards;this.target=null;this.runner=runner;
+    this.python=pythonPath || process.env.ESP_PYTHON || (fs.existsSync(usbPython(root))?usbPython(root):null);
+    this.releaseDir=path.join(root,'esp-code','release');
+    try{this.release=JSON.parse(fs.readFileSync(path.join(this.releaseDir,'release.json'),'utf8'));}catch{this.release=null;}
+    this.ports=[];this.portsAt=0;this.listing=null;this.completion=null;this.clear();
   }
-  tools() {return {available:fs.existsSync(this.python)&&fs.existsSync(path.join(this.root,'esp-code','platformio.ini')),board:'ESP32 DevKit / WROOM-32',message:fs.existsSync(this.python)?'Local firmware tools detected.':'Firmware tools are missing. Run Setup-ESP32-Tools.cmd on this computer.'};}
-  ensureTools(){if(!this.tools().available)throw Object.assign(new Error(this.tools().message),{status:503});}
-  async ports(){
-    this.ensureTools();const result=await this.runner(this.python,['-m','platformio','device','list','--json-output'],{env:this.env,timeoutMs:10000});
-    if(result.code!==0)throw new Error('Could not list USB ports. Check the local PlatformIO installation.');
-    let ports;try{ports=JSON.parse(result.output.trim());}catch{throw new Error('The USB device list could not be read.');}
-    if(!Array.isArray(ports))throw new Error('The USB device list is invalid.');
-    return ports.filter(item=>typeof item.port==='string'&&isSerialPort(item.port)).map(item=>({port:item.port,description:String(item.description || 'Serial device').slice(0,150),hwid:String(item.hwid || '').slice(0,200)}));
-  }
-  config(input){return normalizeESPConfig(input,{deviceId:this.deviceId,deviceToken:this.deviceToken});}
-  busy(){return !!this.job&&['building','preparing','uploading'].includes(this.job.status);}
+  clear(){this.state={step:'idle',port:null,message:'',error:false,progress:null,board:null,networks:[]};}
+  available(){return !!this.python&&!!this.release;}
+  busy(){return ['checking','preparing','saving'].includes(this.state.step);}
   publicState(){
-    if(!this.job)return {status:'idle',message:'Enter settings, build firmware, then upload to your selected USB port.'};
-    let logs=this.job.rawLogs;
-    for(const secret of [this.job.config.password,this.deviceToken])if(secret){logs=logs.split(secret).join('[REDACTED]');logs=logs.split(JSON.stringify(secret).slice(1,-1)).join('[REDACTED]');}
-    const {ssid,server,device,redPin,greenPin,yellowPin,polarity}=this.job.config;
-    return {id:this.job.id,status:this.job.status,message:this.job.message,port:this.job.port || null,config:{ssid,server,device,redPin,greenPin,yellowPin,polarity},started_at:this.job.startedAt,finished_at:this.job.finishedAt || null,logs:logs.replace(/\u001b\[[0-9;]*[a-zA-Z]/g,'').slice(-30000)};
+    return {...this.state,ports:this.ports,available:this.available(),latest:this.release?.version || null,
+      ...(this.available()?{}:{message:this.release?'The USB tools are not installed yet. Run npm run setup:usb on this computer, then restart the controller.':'USB setup is not included in this installation.'})};
   }
-  startBuild(input){
-    this.ensureTools();if(this.busy())throw Object.assign(new Error('A firmware operation is already running.'),{status:409});
-    const config=this.config(input),id=randomUUID();const directory=path.join(this.dataDir,'firmware',id);
-    fs.mkdirSync(path.join(directory,'src'),{recursive:true,mode:0o700});fs.mkdirSync(path.join(directory,'include'),{recursive:true,mode:0o700});
-    fs.copyFileSync(path.join(this.root,'esp-code','src','main.cpp'),path.join(directory,'src','main.cpp'));
-    fs.copyFileSync(path.join(this.root,'esp-code','platformio.ini'),path.join(directory,'platformio.ini'));
-    fs.copyFileSync(path.join(this.root,'esp-code','include','table_config.example.h'),path.join(directory,'include','table_config.example.h'));
-    const cachedLibraries=path.join(this.root,'esp-code','.pio','libdeps','esp32dev');
-    if(fs.existsSync(cachedLibraries))fs.cpSync(cachedLibraries,path.join(directory,'.pio','libdeps','esp32dev'),{recursive:true});
-    fs.writeFileSync(path.join(directory,'include','table_config.h'),espHeader(config),{mode:0o600});
-    this.job={id,config,directory,status:'building',message:'Building your configured ESP32 firmware…',startedAt:Date.now(),rawLogs:'Building firmware with your Wi-Fi and output settings.\n'};
-    this.completion=this.execute(['run','--project-dir',directory,'--environment','esp32dev'],'ready','Build successful. Select the ESP32 USB port and upload firmware.');
-    return this.publicState();
+  async refreshPorts(){
+    if(!this.available()||this.busy()||this.listing||Date.now()-this.portsAt<2000)return this.listing;
+    this.listing=(async()=>{
+      try{
+        let found=null;await this.helper('ports',undefined,message=>{if(Array.isArray(message.ports))found=message.ports;},10000);
+        if(found&&!this.busy()){this.ports=found.filter(x=>isSerialPort(x.port));if(this.state.port&&!this.ports.some(x=>x.port===this.state.port))this.clear();}
+      }catch{/* Keep the last list; the next refresh tries again. */}
+      finally{this.portsAt=Date.now();this.listing=null;}
+    })();
+    return this.listing;
   }
-  async startUpload({job_id,port,confirm_replace}={}){
-    if(this.busy())throw Object.assign(new Error('A firmware operation is already running.'),{status:409});
-    if(!this.job||this.job.id!==job_id||!['ready','uploaded','upload_failed'].includes(this.job.status))throw Object.assign(new Error('Build the firmware successfully before uploading.'),{status:409});
-    if(confirm_replace!==true)throw new Error('Confirm that uploading replaces the existing firmware on the selected ESP32.');
-    if(typeof port!=='string'||!isSerialPort(port))throw new Error('Select an available USB serial port.');
-    const previous=this.job.status;this.job.status='preparing';
-    let ports;try{ports=await this.ports();if(!ports.some(item=>item.port===port))throw Object.assign(new Error('The selected USB port is no longer connected. Refresh ports and reconnect the ESP32.'),{status:409});}
-    catch(error){this.job.status=previous;throw error;}
-    this.job.port=port;this.job.status='uploading';this.job.finishedAt=null;this.job.message=`Uploading firmware to ${port}…`;this.job.rawLogs+='\nUploading to the explicitly selected USB port.\n';
-    // The port is never auto-selected, and process arguments never pass through a shell.
-    this.completion=this.execute(['run','--project-dir',this.job.directory,'--environment','esp32dev','--target','upload','--upload-port',port],'uploaded','Upload successful. ESP32 is rebooting; wait for its Wi-Fi report.');
-    return this.publicState();
+  helper(action,input,onMessage,timeoutMs){
+    return this.runner(this.python,[path.join(this.root,'scripts','esp_setup.py'),action],{input,timeoutMs,onLine:line=>{let message;try{message=JSON.parse(line);}catch{return;}onMessage(message);}});
   }
-  async execute(args,successStatus,message){
-    const job=this.job;const uploading=job.status==='uploading';
-    try {
-      const result=await this.runner(this.python,['-m','platformio',...args],{env:this.env,onData:text=>{job.rawLogs=(job.rawLogs+text).slice(-200000);}});
-      if(result.code!==0)throw new Error(uploading?'Upload failed. Check the port, USB data cable, and BOOT button; close other serial monitors and retry.':'Build failed. Review the build log and configuration.');
-      const binary=path.join(job.directory,'.pio','build','esp32dev','firmware.bin');
-      if(!uploading&&!fs.existsSync(binary))throw new Error('The build did not produce a firmware binary.');
-      job.status=successStatus;job.message=message;
-    }catch(error){job.status=uploading?'upload_failed':'failed';job.message=error.message;job.rawLogs+='\n'+error.message+'\n';}
-    finally{job.finishedAt=Date.now();}
+  begin(step,port,message){
+    if(!this.available())throw Object.assign(new Error(this.publicState().message),{status:503});
+    if(this.busy())throw conflict('The ESP32 is still busy with the previous step.');
+    if(typeof port!=='string'||!isSerialPort(port)||!this.ports.some(x=>x.port===port))throw conflict('That USB port is no longer connected. Plug the ESP32 in again.');
+    const same=this.state.port===port;
+    this.state={step,port,message,error:false,progress:null,board:same?this.state.board:null,networks:same?this.state.networks:[]};
   }
-  async waitForIdle(){await this.completion;}
+  finish(step,message,error=false){Object.assign(this.state,{step,message,error,progress:null});}
+  track(work){this.completion=work.catch(()=>this.finish(this.state.board?'ready':'failed','The USB tools stopped unexpectedly. Check the cable and try again.',true));return this.publicState();}
+  check({port}={}){this.begin('checking',port,'Looking at the board…');return this.track(this.runCheck(port));}
+  async runCheck(port){
+    let problem='no_reply';this.state.board=null;
+    await this.helper('check',{port},message=>{
+      if(message.evt==='hello'){this.state.board=pick(message,['firmware','chip','configured','ssid','red','green','yellow','active_low']);this.state.message='Looking for Wi-Fi networks…';}
+      else if(message.evt==='networks'){this.state.networks=(message.list || []).filter(x=>typeof x.ssid==='string').map(x=>pick(x,['ssid','rssi','locked']));problem=null;}
+      else if(message.evt==='error')problem=message.error;
+    },45000);
+    const board=this.state.board;
+    if(board&&board.firmware!==this.release.version)return this.finish('needs_software',`This board has version ${board.firmware}. Select Prepare board to update it to ${this.release.version}. It keeps its Wi-Fi.`);
+    if(board)return this.finish('ready',board.configured?`This board is set up for “${board.ssid}”. Save again only to change something.`:'The board is ready. Choose your Wi-Fi and enter the password.');
+    if(problem==='other_software')return this.finish('needs_software','This board does not have the table software yet. Select Prepare board to install it. This replaces the program that is on it now.');
+    this.finish(problem==='no_reply'?'needs_software':'failed',PROBLEMS[problem] || PROBLEMS.no_reply,problem!=='no_reply');
+  }
+  prepare({port,confirm_replace}={}){
+    if(confirm_replace!==true)throw new Error('Confirm that this replaces the program on the selected ESP32.');
+    this.begin('preparing',port,'Installing the table software…');return this.track(this.runPrepare(port));
+  }
+  async runPrepare(port){
+    const files=this.release.files.flatMap(({offset,file})=>[offset,path.join(this.releaseDir,file)]);
+    const sizes=this.release.files.map(({file})=>fs.statSync(path.join(this.releaseDir,file)).size),total=sizes.reduce((a,b)=>a+b,0);
+    let result;
+    for(const baud of ['460800','115200']){  // some cables and USB chips only manage the slower speed
+      let index=0,last=0;this.state.progress=0;
+      result=await this.runner(this.python,['-m','esptool','--chip','esp32','--port',port,'--baud',baud,'write-flash',...files],{timeoutMs:240000,onLine:line=>{
+        const percent=/\s([\d.]+)%/.exec(line);if(!percent)return;
+        const value=Number(percent[1]);if(value<last)index=Math.min(index+1,sizes.length-1);last=value;
+        this.state.progress=Math.min(99,Math.round((sizes.slice(0,index).reduce((a,b)=>a+b,0)+sizes[index]*value/100)/total*100));
+      }});
+      if(result.code===0)break;
+    }
+    if(result.code!==0){
+      const busy=/busy|exclusively lock|access is denied|permission/i.test(result.output),wrong=/this chip is|wrong .*chip/i.test(result.output);
+      return this.finish('needs_software',busy?PROBLEMS.port_busy:wrong?'This is not a classic ESP32 (WROOM-32), so the table software does not fit it.':'The software could not be installed. Hold the board’s BOOT button, select Prepare board, and let go when the percentage starts to rise.',true);
+    }
+    Object.assign(this.state,{step:'checking',progress:null,message:'Software installed. Starting the board…'});
+    await this.runCheck(port);
+  }
+  save({port,table,table_name,confirm_replace,...input}={}){
+    const settings=normalizeESPConfig(input);
+    if(this.state.port!==port||!this.state.board)throw conflict('Check the board first.');
+    if(this.busy())throw conflict('The ESP32 is still busy with the previous step.');
+    const board=this.boards.beginBoard({tableId:table,name:table_name,chip:this.state.board.chip,confirmReplace:confirm_replace});
+    this.begin('saving',port,`Joining “${settings.ssid}”…`);this.target=board.device;
+    return this.track(this.runSave(port,settings,board).finally(()=>{this.target=null;}));
+  }
+  async runSave(port,settings,board){
+    let answer=null;
+    await this.helper('save',{port,...settings,device:board.device,token:board.token},message=>{
+      if(message.evt==='stage'&&message.stage==='reaching')this.state.message='Wi-Fi works. Looking for this computer…';
+      else if(message.evt==='result'||message.evt==='error')answer=message;
+    },100000);
+    // Without an answer the board may still have saved: its first report over Wi-Fi then completes the setup.
+    if(answer?.evt==='result')this.boards.finishBoard(answer.ok===true);
+    if(answer?.ok){Object.assign(this.state.board,{configured:true,ssid:settings.ssid,...pick(settings,['red','green','yellow','active_low'])});return this.finish('connected',`${board.name} is connected. You can unplug the board and power it from any USB charger.`);}
+    const reason=PROBLEMS[answer?.error] || PROBLEMS.no_reply;
+    this.finish('ready',(typeof reason==='function'?reason(settings.ssid):reason)+(answer?.kept_previous?' The board kept its previous Wi-Fi.':''),true);
+  }
+  async waitForIdle(){await this.completion;await this.listing;}
 }
+function pick(from,keys){return Object.fromEntries(keys.filter(key=>from[key]!==undefined).map(key=>[key,from[key]]));}
 export function isSerialPort(port){return /^COM[1-9][0-9]*$/i.test(port)||/^\/dev\/(tty(?:USB|ACM)[0-9]+|cu\.[A-Za-z0-9._-]+)$/.test(port);}

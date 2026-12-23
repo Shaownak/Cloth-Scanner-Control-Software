@@ -1,7 +1,7 @@
 // Tower light bench test: type a key in Serial Monitor (115200 baud).
 //   0 = green   1 = yellow   2 = red   x = all off
 // Pins match the main firmware, so the wiring stays the same afterwards.
-// NOTE: the main firmware uses other codes: 0 off, 1 red, 2 green, 3 yellow.
+// 0, 1 and 2 are the same codes the scan API and the main firmware use.
 
 const int RED_PIN = 25;     // relay IN1
 const int GREEN_PIN = 26;   // relay IN2

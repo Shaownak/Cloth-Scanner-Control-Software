@@ -59,7 +59,7 @@ class SenderTest(unittest.TestCase):
 
     def test_queue_full_is_retained_and_restart_delivers_same_event(self):
         sender = self.sender()
-        key = sender.submit({'cloth_id': 'cloth-1', 'status': 2}, 'stable-event')
+        key = sender.submit({'cloth_id': 'cloth-1', 'status': 0}, 'stable-event')
         self.fail_next = 429
         self.assertFalse(sender.flush_once())
         self.assertEqual(sender.pending(), 1)
@@ -70,7 +70,7 @@ class SenderTest(unittest.TestCase):
 
     def test_network_server_and_auth_failures_preserve_predictions(self):
         sender = self.sender()
-        sender.submit({'cloth_id': 'cloth-2', 'status': 3})
+        sender.submit({'cloth_id': 'cloth-2', 'status': 1})
         for status in (503, 401):
             self.fail_next = status
             self.assertFalse(sender.flush_once())
@@ -79,7 +79,7 @@ class SenderTest(unittest.TestCase):
 
     def test_rejected_result_is_preserved_for_review(self):
         sender = self.sender()
-        key = sender.submit({'cloth_id': 'cloth-3', 'status': 1})
+        key = sender.submit({'cloth_id': 'cloth-3', 'status': 2})
         self.fail_next = 400
         self.assertFalse(sender.flush_once())
         self.assertEqual(sender.pending(), 0)
@@ -88,13 +88,22 @@ class SenderTest(unittest.TestCase):
 
     def test_local_retry_and_conflicting_key(self):
         sender = self.sender()
-        payload = {'cloth_id': 'cloth-4', 'status': 2}
+        payload = {'cloth_id': 'cloth-4', 'status': 0}
         sender.submit(payload, 'event-4')
         sender.submit(payload, 'event-4')
         self.assertEqual(sender.pending(), 1)
         with self.assertRaises(ValueError):
-            sender.submit({'cloth_id': 'other', 'status': 1}, 'event-4')
+            sender.submit({'cloth_id': 'other', 'status': 2}, 'event-4')
         self.assertEqual(sender.heartbeat(), {'accepted': True})
+
+    def test_only_verdict_codes_0_1_2_are_accepted(self):
+        sender = self.sender()
+        for status in (0, 1, 2):
+            sender.submit({'cloth_id': f'code-{status}', 'status': status})
+        self.assertEqual(sender.pending(), 3)
+        for status in (3, -1, None, True, False, 'error'):
+            with self.assertRaises(ValueError, msg=status):
+                sender.submit({'cloth_id': 'bad', 'status': status})
 
 
 if __name__ == '__main__':

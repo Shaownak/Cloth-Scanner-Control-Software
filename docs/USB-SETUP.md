@@ -1,32 +1,54 @@
-# Install the program onto your ESP32
+# Connect an ESP32
 
-This workflow supports a classic ESP32 DevKit / WROOM-32. It builds the actual ESP32 program and uploads it through USB from the main software. The simulator does not flash hardware.
+For a classic ESP32 DevKit / WROOM-32. You do this once per board. Afterwards the board only needs power, from any USB charger, and connects by itself.
 
-1. Start **Start-Controller.cmd** and keep it running. Open **http://localhost:8090** on that same computer and sign in using the operator key printed in the controller window.
-2. Connect your ESP32 to that computer with a USB **data** cable. Keep the table line paused.
-3. Select **Configure ESP32**. Enter the 2.4 GHz Wi-Fi network and password the ESP32 will use. Leave the password empty only for an open network.
-4. Set **Controller LAN address** to the address the ESP32 can reach over Wi-Fi. The software suggests addresses for this computer. Do not use localhost here. Keep device ID `table-01` unless the controller has been configured for a different ID.
-5. Select the output GPIOs and relay polarity matching your driver. Defaults are red 25, green 26, yellow 27, active LOW. The device access key is included automatically.
-6. Select **1 · Build firmware**. Wait for **Ready to upload**. Expand **Build & upload log** for compiler progress or errors.
-7. Select **Refresh ports** and choose the COM port belonging to your ESP32. If unsure, compare the list with the board disconnected and reconnected. The installer does not choose a port automatically.
-8. Check **I selected my ESP32. Uploading will replace its existing program.** Select **2 · Upload to ESP32**. Keep USB connected until the upload completes.
-9. The ESP32 restarts and joins Wi-Fi. Wait for **ESP32 connected** on the dashboard. Select **Start line** once; incoming AI results then drive the tower automatically.
+Once per computer, install the USB tools (Python 3.10+ and Internet access needed), then restart the controller:
 
-After installation, operation uses Wi-Fi. USB can supply power if suitable for your board; the tower needs its own correctly rated supply and driver. Changing Wi-Fi, server address, pins or polarity requires a new build and upload. After restarting the controller, build again before uploading: previous job controls are not restored.
+```
+npm run setup:usb
+```
 
-## If something does not work
+On Windows you can double-click **Setup-ESP32-Tools.cmd** instead.
 
-| Message or symptom | Action |
+## Steps
+
+1. Start the controller and open **http://localhost:8090** on the same computer. Pause the line this board belongs to.
+2. Plug the ESP32 into that computer with a USB **data** cable and select **Configure ESP32**. The board is found and checked by itself. Checking restarts the board.
+3. If it is a new board, select **Prepare board** once. This installs the table software and takes about half a minute. It replaces the program that was on the board.
+4. Choose the table and give it a name. Then choose the Wi-Fi, enter its password and select **Save**. If your network is not listed, it may hide its name: choose **Other network** and type it. The ESP32 only uses 2.4 GHz.
+5. Wait for **Connected**, then unplug the board, power it at the table and select **Start line**.
+
+Output pins, relay polarity and the computer's address are under **More settings**. Defaults: red 25, green 26, yellow 27, active LOW.
+
+The board tests new details before keeping them. If they fail, it goes back to its previous Wi-Fi.
+
+## Several tables
+
+Repeat the steps for each ESP32 and choose **New table** under **This ESP32 is for**. All tables use this one controller computer and one camera.
+
+- With more than one table, every browser asks once which table it is for and remembers it. Change it with the **Table** list at the top. Captures, uploads, Start and Pause then apply to that table only.
+- **Device & setup → Tables** lists all tables. **Blink** flashes a tower's yellow light for 6 seconds, to show which one it is. **Rename** and **Remove** are there too. A removed table keeps its history in the export.
+- The camera handles one cloth at a time. While it waits for the back of a cloth, the other tables show **In use by** and the table's name.
+- To replace a broken board, set up the new one and choose the existing table.
+- If a line is running, a plugged-in board is not checked by itself, because checking restarts it. Select **Check this ESP32**.
+
+## Messages
+
+| Message | What to do |
 | --- | --- |
-| Firmware tools missing | Run **Setup-ESP32-Tools.cmd** from the project folder. Python 3.10+ and Internet access are required on a fresh computer. Tools are already installed in this workspace. |
-| No serial devices detected | Try a USB data cable and another USB port. Confirm the board appears in Windows Device Manager. Install the USB serial driver appropriate to the chip on your board, from its manufacturer. |
-| USB setup only available from localhost | Use the browser on the computer running the controller, at **http://localhost:8090**. Remote browsers cannot upload through their own USB ports using this installer. |
-| Port busy or access denied | Close Arduino/PlatformIO serial monitors and other applications using that COM port; refresh and retry. |
-| Connecting fails during upload | Verify the selected port. If your board needs manual bootloader entry, hold **BOOT** when the log shows Connecting, then release when writing begins. |
-| Build fails | Read the log. The first setup needs Internet access to download the pinned toolchain and libraries. Correct settings, repair tools if needed, and build again. |
-| Upload succeeds, ESP32 remains offline | Check Wi-Fi name/password, LAN address, controller firewall and Wi-Fi isolation. The server must remain running. Rebuild and upload corrected settings. |
-| Settings changed | Build again before uploading, so the program matches the settings you entered. |
+| Can't find the Wi-Fi | Check the name and that the network has 2.4 GHz. Move the board closer to the router. |
+| Did not accept this password | Enter it again. A very weak signal can look the same to the ESP32. |
+| Joined the Wi-Fi, but can't reach this computer | Put both on the same network, not a guest one. Allow the program through the computer's firewall (TCP and UDP port 8090). |
+| Another program is using the board | Close Arduino Serial Monitor, or stop `usb_esp.py`. |
+| The board does not answer | Unplug it and plug it in again. For a new board, select **Prepare board**. |
+| The software could not be installed | Hold the board's **BOOT** button, select **Prepare board** and let go when the percentage rises. |
+| No board is found | Try another cable; many only charge. Windows may need the driver for the board's USB chip (CP210x, CH340 or FTDI). |
+| USB tools are not installed yet | Run `npm run setup:usb`, then restart the controller. |
 
-The supplied Docker image operates and monitors the table but does not include USB installation. Flash from a desktop installation or use the manual workflow described in [deployment](DEPLOYMENT.md), with the deployed controller's device key and address.
+## How it works
 
-Build files are stored privately under `working-software/data/firmware/`. They contain the Wi-Fi password and device key; protect that folder and do not share it. Credentials are removed from the dashboard build log. **Download settings file** is an optional manual flashing export and contains the same private information.
+- Every board gets the same ready-made software from `esp-code/release/`. It contains no Wi-Fi details or keys.
+- **Save** sends the Wi-Fi details, the computer's address, the table's ID and the board's own key over USB. A new key replaces the old one only after the board has connected with it. The board keeps them in its own memory, so they survive a power cut and a software update. The computer does not store the Wi-Fi password. Someone who has the board and the right tools could read it.
+- If the computer's address changes, the board searches the local network for it. It accepts only an answer signed with its own device key. This does not work on networks that keep devices apart, such as many guest networks, or if the port number changes.
+- During a Wi-Fi dropout the current light can stay on for up to 4.5 seconds, then goes off. The line keeps running: results that arrive meanwhile wait and light up, in order, when the board is back. They can then be late, so check the cloth ID on the dashboard.
+- The setup works only in a browser on the computer the board is plugged into. The Docker image does not include it.
