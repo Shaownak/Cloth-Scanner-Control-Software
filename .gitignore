@@ -2,6 +2,10 @@ working-software/data/*
 !working-software/data/.gitkeep
 working-software/vision-inbox/*
 !working-software/vision-inbox/.gitkeep
+capture-service/captures/*
+!capture-service/captures/.gitkeep
+capture-service/data/*
+!capture-service/data/.gitkeep
 esp-code/include/table_config.h
 ClothScanner/table_config.h
 arduino_ide/table_config.h
@@ -9,6 +13,7 @@ esp-code/.pio/
 .tools/
 node_modules/
 *.log
+.DS_Store
 .env
 test-results/
 videos/simulation-frames/
@@ -16,3 +21,6 @@ videos/main-software-frames/
 videos/main-demo-data/
 ai-outbox.sqlite*
 __pycache__/
+capture-service/config.env
+capture-service/secrets/*
+!capture-service/secrets/.gitkeep

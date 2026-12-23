@@ -14,7 +14,7 @@ const request=async(route,body)=>{
   const response=await fetch(base+route,{method:'POST',headers:{Authorization:`Bearer ${app.keys.vision_token}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!response.ok)throw new Error(`Demo AI delivery failed: ${response.status}`);
 };
-let next=0,due=0,sending=false;const statuses=[2,1,3,2];
+let next=0,due=0,sending=false;const statuses=[0,2,1,0];
 const heartbeat=setInterval(()=>request('/api/vision/heartbeat',{source:'DEMO AI SERVER / sample predictions'}).catch(error=>console.error(error.message)),1500);
 const feed=setInterval(async()=>{
   if(sending||app.store.paused||next>=statuses.length||Date.now()<due)return;

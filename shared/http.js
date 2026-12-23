@@ -11,6 +11,19 @@ export async function bodyJSON(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')); }
   catch { throw Object.assign(new Error('Invalid JSON request.'), { status: 400 }); }
 }
+export const MAX_PHOTO_BYTES = 40 * 1024 * 1024;
+export async function bodyPhoto(req) {
+  if (req.headers['content-type'] !== 'image/jpeg') throw Object.assign(new Error('Content-Type must be image/jpeg.'), { status: 415 });
+  const tooLarge = () => Object.assign(new Error('The image must be 40 MB or smaller.'), { status: 413 });
+  if (Number(req.headers['content-length']) > MAX_PHOTO_BYTES) throw tooLarge();
+  const chunks = []; let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_PHOTO_BYTES) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 export function json(res, status, data) {
   const body=JSON.stringify(data);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
