@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { CLASSIFICATIONS, OFF_CODE, parseInspections } from '../../shared/protocol.js';
 
 const problem = (status, message) => Object.assign(new Error(message), { status });
-const OFFLINE_MS = 5000, BLINK_MS = 6000, BLINK_WAIT_MS = 60000, PENDING_BOARD_MS = 600000;
+const OFFLINE_MS = 5000, BLINK_MS = 6000, BLINK_WAIT_MS = 60000, PENDING_BOARD_MS = 600000, HOLD_LEASE_MS = 600000;
 
 // Every table has its own queue, Start/Pause state, light duration, board and board key.
 // A method called without a table uses the only one; with several tables it refuses to guess.
@@ -196,7 +196,9 @@ export class Store {
   }
 
   // ---- what each board asks and reports
-  command(tableId) {
+  // `direct` boards (firmware 2.1) keep a light without being told again: a held one until the operator closes the
+  // result, or ten minutes after the last contact; any other for its display time. Older boards need it renewed.
+  command(tableId, direct = false) {
     const { id } = this.resolve(tableId); this.tickTable(this.table(id));
     const { paused, display_ms } = this.table(id), state = this.state(id), now = this.now(); let active = this.active(id);
     if (!paused && !active) {
@@ -214,7 +216,8 @@ export class Store {
       return { command_id: state.blink.id, cloth_id: null, status, status_code: on ? CLASSIFICATIONS.repairable.code : OFF_CODE, lease_ms: 1500, reason: 'blink' };
     }
     if (!active || paused) return { command_id: state.offId, status: 'off', status_code: OFF_CODE, cloth_id: null, lease_ms: 4500, reason: paused ? 'paused' : 'idle' };
-    return { command_id: String(active.id), cloth_id: active.cloth_id, status: active.status, status_code: CLASSIFICATIONS[active.status].code, lease_ms: 4500 };
+    return { command_id: String(active.id), cloth_id: active.cloth_id, status: active.status, status_code: CLASSIFICATIONS[active.status].code,
+      lease_ms: !direct ? 4500 : active.hold ? HOLD_LEASE_MS : Math.max(0, active.display_ms - (active.acknowledged_at ? now - active.acknowledged_at : 0)) + 1000 };
   }
   report(report) {
     const table = typeof report.device_id === 'string' && this.table(report.device_id);

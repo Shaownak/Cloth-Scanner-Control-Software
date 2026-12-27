@@ -77,7 +77,7 @@ export function initScanWindow({loadPhoto,capture,upload,cancel,startLine,releas
     const color=CLASSIFICATIONS[result.status].color,online=snapshot.device.online,item=snapshot.history.find(x=>x.cloth_id===result.cloth_id);
     const waiting=!online?`The ${color} light comes on when the ESP32 is back in contact.`:'';
     let text=`Sending the result to ${tableName()}…`,held=false;
-    if(item?.state==='active'&&item.acknowledged_at&&item.hold)text=online?`The ${color} light is on. It turns off when you close this window.`:`The ESP32 is out of contact, so its light may be off. It comes back on by itself.`;
+    if(item?.state==='active'&&item.acknowledged_at&&item.hold)text=online?`The ${color} light is on. It turns off when you close this window.`:`The ${color} light is on, but the ESP32 is out of contact now. After you close this window it may turn off a little late.`;
     else if(item?.state==='pending'){held=snapshot.paused;text=held?`The line is paused, so the ${color} light has not come on yet.`:waiting || `The ${color} light is next in the queue.`;}
     else if(item?.state==='active')text=item.acknowledged_at?`The ${color} light is on.`:waiting || `Switching on the ${color} light…`;
     else if(item?.state==='completed')text=`The ${color} light was shown and is off now.`;

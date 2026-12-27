@@ -11,6 +11,10 @@ Two separate systems for your first cloth scanner table: a browser simulator and
 
 These are the scan API's `verdict_code` values; the controller and ESP32 use the same numbers.
 
+**New here?** Read the [overview](MAIN.md) and the [list of features](FEATURES.md).
+
+**New Windows PC?** Follow [Install on a Windows PC](docs/WINDOWS-SETUP.md).
+
 ## Start the simulator
 
 Double-click **Start-Simulation.cmd**, then open **http://localhost:8091**. Upload a file from `sample-json/`, review it, and select **Load results**. Each result lights one virtual lamp for the chosen duration. A batch plays in order; all lamps turn off at the end. The simulator never contacts the ESP32 or the deployment controller. Reloading clears the simulation session.

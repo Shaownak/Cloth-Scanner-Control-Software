@@ -53,9 +53,9 @@ Plug the ESP32 into the computer running the desktop controller, open **http://l
 
 On a fresh computer, run `npm run setup:usb` once (Windows: **Setup-ESP32-Tools.cmd**), with Python 3.10+ and Internet access. Set `ESP_PYTHON` to use another Python that has pyserial and esptool. USB setup requires the operator key and a browser on the controller computer. LAN dashboard users can monitor the table but cannot set up boards.
 
-Allow TCP and UDP on the controller's port (8090) through the firewall. UDP is how a board finds the computer again after its address changed.
+Allow TCP and UDP on the controller's port (8090) through the firewall. UDP carries the results to the boards, and is how a board finds the computer again after its address changed.
 
-A light survives a short Wi-Fi dropout: it stays on for the rest of its lease, at most 4.5 seconds, enforced by a separate watchdog task even while a request blocks. If the controller answers with an error or an unknown command, all outputs turn off at once. The controller considers reports older than five seconds offline and pauses a running line. Serial output never contains API keys or the Wi-Fi password.
+A light survives a Wi-Fi dropout. One that waits for the operator to close its result stays on until then, or until the board has heard nothing for ten minutes. Any other light goes off by itself after its display time. A separate watchdog task on the board enforces both. If the operator closes a result during a dropout, the light goes off when contact is back. The controller shows a board as out of contact after five seconds without a message; the line keeps running. Serial output never contains API keys or the Wi-Fi password.
 
 ## 3. Wire the signal tower
 
@@ -93,7 +93,7 @@ On the PC connected to the camera:
 
 Start the capture service, or connect another AI sender as described in [AI integration](AI-INTEGRATION.md). Wait for **ESP32 connected** and select **Start line** once. Each subsequent cloth result is received from the AI process and sent to the ESP32 automatically, even with the dashboard browser closed. Queue capacity is 1,000 unprocessed results. The ESP32 polls roughly every 400 ms, applies one classification, and immediately reports its output. The controller holds that inspection for the selected duration (1–30 seconds, default 3 seconds), then advances the queue. Actual switch timing includes network/poll latency. Adjacent results of the same category may keep the same lamp continuously on.
 
-Between cloths, all outputs turn off on the next successful poll. The running line waits for the next AI result and processes it automatically. **Pause & lights off** interrupts the active result while retaining pending ones; use Start line to continue the pending queue. Interrupted results do not replay automatically. Clear pending queue is available only while paused and preserves the cancelled rows in history. To retry an interrupted result, have the AI/integration process explicitly submit it again with a new submission key.
+Between cloths, all outputs turn off. The running line waits for the next AI result and processes it automatically. **Pause & lights off** interrupts the active result while retaining pending ones; use Start line to continue the pending queue. Interrupted results do not replay automatically. Clear pending queue is available only while paused and preserves the cancelled rows in history. To retry an interrupted result, have the AI/integration process explicitly submit it again with a new submission key.
 
 Match the signal duration to actual table handling. The system preserves FIFO order rather than discarding earlier cloths. If AI results arrive faster than signals can be displayed, the queue grows and the dashboard shows the age of the oldest waiting cloth. For conveyor or high-rate operation, synchronize acquisition/cloth release with inspection completion before relying on a light to identify the cloth physically on the table.
 

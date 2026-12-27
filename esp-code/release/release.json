@@ -1,6 +1,6 @@
 {
-  "version": "2.0.0",
-  "source_sha256": "b520047a2337acd84c8b1083cd791d5d84238a183a17ce54d3ac9964efe2fb3d",
+  "version": "2.1.0",
+  "source_sha256": "326cde34cff782c0d4d4c225a768760b7d67674fbacb6b53a37e41eac6e85d74",
   "files": [
     {
       "file": "bootloader.bin",
@@ -20,7 +20,7 @@
     {
       "file": "firmware.bin",
       "offset": "0x10000",
-      "sha256": "8dfe93540385a506edc4d9dbe1d029349c7b031680c13afa0e49e7fad031f38f"
+      "sha256": "3594e2e2ab8cd3da5753322ef82dd21dbf69fe4c8475042d53b807ac5e091214"
     }
   ]
 }

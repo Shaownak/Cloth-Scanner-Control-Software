@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integration-examples'))
@@ -76,6 +77,17 @@ class SenderTest(unittest.TestCase):
             self.assertFalse(sender.flush_once())
             self.assertEqual(sender.pending(), 1)
         self.assertTrue(sender.flush_once())
+
+    def test_a_new_result_leaves_at_once(self):
+        with self.sender() as sender:
+            time.sleep(0.3)  # the worker is idle, between two looks at the outbox
+            started = time.monotonic()
+            key = sender.submit({'cloth_id': 'cloth-5', 'status': 2})
+            while key not in self.accepted and time.monotonic() - started < 3:
+                time.sleep(0.01)
+            self.assertLess(time.monotonic() - started, 0.5)
+            started = time.monotonic()
+        self.assertLess(time.monotonic() - started, 1)  # closing does not wait either
 
     def test_rejected_result_is_preserved_for_review(self):
         sender = self.sender()

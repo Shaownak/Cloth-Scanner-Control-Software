@@ -9,6 +9,7 @@ import { Store } from './store.js';
 import { credentials } from './credentials.js';
 import { FirmwareManager,lanAddresses,requireLocalUSB } from './firmware.js';
 import { startDiscovery } from './discovery.js';
+import { BoardLink } from './link.js';
 import { OFF_CODE } from '../../shared/protocol.js';
 import { bodyJSON,bodyPhoto,json,staticFile } from '../../shared/http.js';
 
@@ -139,9 +140,10 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
     } catch(e) {if(!res.headersSent) json(res,e.status || 400,{error:e.message});}
   });
   server.requestTimeout=60000; /* A 20 MB photo upload can be slow over Wi-Fi. */ server.headersTimeout=10000; server.keepAliveTimeout=5000;
+  const link=new BoardLink({store,keysFor:id=>{const table=store.table(id),waiting=store.boardWaiting(id);return [...(table?[{key:tableKey(table)}]:[]),...(waiting?[{key:waiting.token,waiting:true}]:[])];}});
   let stopDiscovery=()=>{};
-  server.on('listening',()=>{const {address,port}=server.address();stopDiscovery=startDiscovery({host:address==='::'?'0.0.0.0':address,port,keyFor:id=>{const table=store.table(id);return store.boardWaiting(id)?.token || (table?tableKey(table):null);}});});
-  const ticker=setInterval(()=>store.tick(),100); ticker.unref();
+  server.on('listening',()=>{const {address,port}=server.address();stopDiscovery=startDiscovery({host:address==='::'?'0.0.0.0':address,port,keyFor:id=>{const table=store.table(id);return store.boardWaiting(id)?.token || (table?tableKey(table):null);},link});});
+  const ticker=setInterval(()=>{store.tick();link.push();},100); ticker.unref();
   function watchInbox() {
     for(const name of fs.readdirSync(inbox).filter(x=>x.endsWith('.json')).sort()) {
       const filename=path.join(inbox,name); let content;
@@ -164,7 +166,7 @@ export function createController({dataDir=process.env.DATA_DIR || path.join(root
     }
   }
   const watcher=setInterval(watchInbox,1000); watcher.unref();
-  return {server,store,keys,firmware,close:async()=>{clearInterval(ticker);clearInterval(watcher);stopDiscovery();for(const stream of streams)stream.abort();
+  return {server,store,keys,firmware,link,close:async()=>{clearInterval(ticker);clearInterval(watcher);stopDiscovery();for(const stream of streams)stream.abort();
     // Running requests may finish, but a board that lost power mid-request would keep its connection open forever.
     const giveUp=setTimeout(()=>server.closeAllConnections(),2000);await new Promise(resolve=>server.close(resolve));clearTimeout(giveUp);
     await firmware.waitForIdle();store.close();}};

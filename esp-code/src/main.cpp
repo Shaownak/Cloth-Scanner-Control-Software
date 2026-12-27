@@ -19,11 +19,13 @@
 #include <freertos/semphr.h>
 #include <mbedtls/md.h>
 
-static const char *FIRMWARE_VERSION = "2.0.0";
+static const char *FIRMWARE_VERSION = "2.1.0";
 // Codes match the scan API's verdict_code: 0 = good/green, 1 = repairable/yellow,
 // 2 = defected/red. 3 or anything else (error, not fully checked, idle) = all lights off.
 static const uint8_t CODE_GOOD = 0, CODE_REPAIRABLE = 1, CODE_DEFECTED = 2, CODE_OFF = 3;
-static const uint32_t POLL_INTERVAL_MS = 400, MAX_LEASE_MS = 4500, OFFLINE_MS = 5000, SEARCH_EVERY_MS = 5000;
+// How often to tell the controller this board's state: normally, and while no answer arrives.
+static const uint32_t SEND_EVERY_MS = 250, RETRY_EVERY_MS = 120, NO_ANSWER_MS = 1000;
+static const uint32_t SEARCH_AFTER_MS = 3000, SEARCH_EVERY_MS = 1000, MAX_LEASE_MS = 600000;
 static const int HTTP_TIMEOUT_MS = 1500;
 static const uint8_t OUTPUT_PINS[] = {4, 13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33};
 
@@ -68,8 +70,9 @@ static uint8_t currentOutput() {
   const uint8_t result = outputCode;
   xSemaphoreGive(outputMutex); return result;
 }
-// Independent of the network: a light that is not renewed goes off within ~20 ms of its lease
-// ending. This is what lets a light survive a short Wi-Fi dropout without ever getting stuck on.
+// Independent of the network: a light goes off within ~20 ms of its lease ending. The controller
+// sets the lease: a light that waits for the operator outlasts a Wi-Fi dropout, but not the
+// controller being gone for ten minutes. Any other light ends after its display time.
 static void outputWatchdog(void *) {
   for (;;) {
     xSemaphoreTake(outputMutex, portMAX_DELAY);
@@ -126,117 +129,118 @@ static bool loadConfig() {
   useConfig(saved); return true;
 }
 
-// ---------------------------------------------------------------- controller requests
-static WiFiClient connection;  // kept open between requests: fewer packets, so fewer to lose
-static uint32_t lastContact = 0, lastSearch = 0;
+// ---------------------------------------------------------------- messages to and from the controller
+// Small signed UDP messages, repeated until answered. On weak Wi-Fi a lost one costs a fraction of
+// a second; with a request over TCP it cost the whole connection. The format is in docs/PROTOCOL.md.
+static WiFiUDP udp;
+static char bootId[17];               // tells this run of the board from earlier ones
+static uint32_t sequence = 0;         // number of the last message sent
+static uint32_t answered = 0;         // the newest of them the controller has answered
+static uint32_t controllerNumber = 0; // the controller's own number on that answer
+static String controllerId;           // tells this run of the controller from earlier ones
 static String commandId;
+static uint32_t lastContact = 0;
 
-// Returns the HTTP status, or a negative number when the controller could not be reached.
-static int request(const Config &to, const char *path, const String *body, String &reply) {
-  static HTTPClient http;
-  http.setReuse(true); http.setConnectTimeout(HTTP_TIMEOUT_MS); http.setTimeout(HTTP_TIMEOUT_MS);
-  if (!http.begin(connection, to.server + path)) return -1;
-  http.addHeader("Authorization", "Bearer " + to.token);
-  if (body) http.addHeader("Content-Type", "application/json");
-  const int status = body ? http.POST(*body) : http.GET();
-  const int length = http.getSize();
-  if (status > 0 && length > 0 && length <= 4096) reply = http.getString();
-  http.end();
-  if (status <= 0 || length > 4096) connection.stop();
-  return status;
-}
-static int fetchCommand(const Config &to, String &reply) {
-  return request(to, ("/api/device/command?device_id=" + to.device).c_str(), nullptr, reply);
-}
-
-// ---------------------------------------------------------------- finding the controller
-static String proofFor(const Config &to, const String &nonce, int port) {
-  const String text = "cloth-controller|" + nonce + "|" + to.device + "|" + String(port);
+static void openLink() { udp.stop(); udp.begin(49152 + esp_random() % 16000); }
+static String signature(const String &key, const char *from, const char *text) {
+  const String signedText = String(from) + "|" + text;
   uint8_t digest[32]; char hex[65];
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), reinterpret_cast<const uint8_t *>(to.token.c_str()), to.token.length(),
-                  reinterpret_cast<const uint8_t *>(text.c_str()), text.length(), digest);
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), reinterpret_cast<const uint8_t *>(key.c_str()), key.length(),
+                  reinterpret_cast<const uint8_t *>(signedText.c_str()), signedText.length(), digest);
   for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
   return String(hex);
 }
-// Asks the local network where the controller is, for when the computer's address changed.
-// Only a reply signed with this board's own key counts, so the key is never sent to a stranger.
-static bool findController(const Config &to, String &server) {
-  const int colon = to.server.lastIndexOf(':');
-  const int port = colon > 6 ? to.server.substring(colon + 1).toInt() : 80;
-  char nonce[33];
-  for (int i = 0; i < 4; i++) snprintf(nonce + i * 8, 9, "%08x", static_cast<unsigned>(esp_random()));
-  JsonDocument ask; ask["find"] = "cloth-controller"; ask["device"] = to.device; ask["nonce"] = nonce;
-  String text; serializeJson(ask, text);
-  WiFiUDP udp; if (!udp.begin(49152 + esp_random() % 16000)) return false;
-  bool found = false;
-  for (int attempt = 0; attempt < 3 && !found; attempt++) {
-    udp.beginPacket(WiFi.broadcastIP(), port); udp.print(text); udp.endPacket();
-    for (const uint32_t started = millis(); millis() - started < 400 && !found; delay(10)) {
-      if (udp.parsePacket() <= 0) continue;
-      char buffer[301]; const int size = udp.read(buffer, 300); buffer[size > 0 ? size : 0] = 0;
-      JsonDocument reply;
-      if (deserializeJson(reply, buffer) || !reply["port"].is<int>() || !reply["proof"].is<const char *>()) continue;
-      const int answered = reply["port"];
-      if (proofFor(to, nonce, answered) != reply["proof"].as<String>()) continue;
-      server = "http://" + udp.remoteIP().toString() + ":" + String(answered); found = true;
-    }
+static bool splitServer(const String &server, IPAddress &address, uint16_t &port) {
+  static String knownName; static IPAddress knownAddress; static uint32_t lastLookup = 0;
+  String host = server.substring(7);  // after http://
+  const int colon = host.lastIndexOf(':');
+  port = colon > 0 ? host.substring(colon + 1).toInt() : 80;
+  if (colon > 0) host = host.substring(0, colon);
+  if (address.fromString(host.c_str())) return true;
+  if (host != knownName) {  // a name instead of an address: look it up, but not on every message
+    if (lastLookup && millis() - lastLookup < 5000) return false;
+    lastLookup = millis();
+    if (!WiFi.hostByName(host.c_str(), knownAddress)) return false;
+    knownName = host;
   }
-  udp.stop(); return found;
+  address = knownAddress; return true;
+}
+static void sendTo(const IPAddress &address, uint16_t port, const String &packet) {
+  if (udp.beginPacket(address, port)) { udp.print(packet); udp.endPacket(); }
+}
+// `search` also asks the whole local network, for when the computer's address changed. Nothing
+// secret is in a message, and only a controller that has this board's key can answer it.
+static void sendState(const Config &to, bool testing, bool search) {
+  JsonDocument doc; String text; IPAddress address; uint16_t port;
+  doc["d"] = to.device; doc["b"] = bootId; doc["n"] = ++sequence; doc["c"] = controllerId;
+  doc["id"] = commandId; doc["o"] = statusName(currentOutput());
+  doc["u"] = millis(); doc["r"] = WiFi.RSSI(); doc["f"] = FIRMWARE_VERSION;
+  if (testing) doc["t"] = 1;
+  serializeJson(doc, text);
+  const String packet = signature(to.token, "board", text.c_str()) + text;
+  if (splitServer(to.server, address, port)) sendTo(address, port, packet);
+  if (search) sendTo(WiFi.broadcastIP(), port, packet);
+}
+enum class Heard { Nothing, Contact, Command };
+// Reads one message. `Contact` is the controller introducing itself after either side restarted.
+static Heard receive(const Config &from, JsonDocument &doc) {
+  char buffer[513];
+  if (udp.parsePacket() <= 0) return Heard::Nothing;
+  const int size = udp.read(buffer, sizeof(buffer) - 1); udp.flush();
+  if (size < 66) return Heard::Nothing;
+  buffer[size] = 0;
+  const String expected = signature(from.token, "controller", buffer + 64);
+  uint8_t different = 0;
+  for (int i = 0; i < 64; i++) different |= expected[i] ^ buffer[i];
+  if (different || deserializeJson(doc, static_cast<const char *>(buffer + 64))) return Heard::Nothing;
+  if (!doc["b"].is<const char *>() || strcmp(doc["b"].as<const char *>(), bootId) || !doc["c"].is<const char *>() ||
+      !doc["a"].is<uint32_t>() || !doc["n"].is<uint32_t>()) return Heard::Nothing;
+  const uint32_t answers = doc["a"], number = doc["n"]; const String id = doc["c"].as<String>();
+  // Only answers to this run count, and only in order. A recorded or delayed one is ignored.
+  if (answers > sequence || answers < answered || (id == controllerId ? number <= controllerNumber : answers <= answered)) return Heard::Nothing;
+  answered = answers; controllerNumber = number; controllerId = id;
+  return doc["id"].is<const char *>() ? Heard::Command : Heard::Contact;
+}
+// The address the last message came from, if it is not the one in use. Empty otherwise.
+static String otherSender(const Config &with) {
+  IPAddress address; uint16_t port;
+  if (splitServer(with.server, address, port) && address == udp.remoteIP() && port == udp.remotePort()) return String();
+  return "http://" + udp.remoteIP().toString() + ":" + String(udp.remotePort());
 }
 
 // ---------------------------------------------------------------- normal operation
-enum class Poll { Ok, Unreachable, Refused };
-static Poll pollCommand() {
-  const uint32_t started = millis(); String body;
-  const int status = fetchCommand(config, body);
-  if (status <= 0) return Poll::Unreachable;
-  JsonDocument doc;
-  if (status != 200 || deserializeJson(doc, body) || !doc["command_id"].is<const char *>() || !doc["status_code"].is<int>() ||
-      !doc["status"].is<const char *>() || !doc["lease_ms"].is<uint32_t>()) return Poll::Refused;
-  const int code = doc["status_code"]; const uint32_t lease = doc["lease_ms"]; const String id = doc["command_id"].as<String>();
-  if (code < CODE_GOOD || code > CODE_OFF || !id.length() || id.length() > 80 ||
-      doc["status"].as<String>() != statusName(code) || !lease || lease > MAX_LEASE_MS) return Poll::Refused;
-  const uint32_t elapsed = millis() - started;
-  if (elapsed >= lease) return Poll::Unreachable;
+static void obey(JsonDocument &doc) {
+  const int code = doc["s"] | -1; const uint32_t lease = doc["l"] | 0u; const String id = doc["id"].as<String>();
+  if (code < CODE_GOOD || code > CODE_OFF || !id.length() || id.length() > 80 || !lease || lease > MAX_LEASE_MS) { forceOff(); return; }
   if (id != commandId) Serial.printf("Command %s: %s\n", id.c_str(), statusName(code));
-  commandId = id; applyOutput(static_cast<uint8_t>(code), lease - elapsed);
-  return Poll::Ok;
-}
-static int reportOutput() {
-  JsonDocument doc; String body, reply;
-  doc["device_id"] = config.device; doc["command_id"] = commandId; doc["output"] = statusName(currentOutput());
-  doc["uptime_ms"] = millis(); doc["rssi"] = WiFi.RSSI(); doc["firmware"] = FIRMWARE_VERSION;
-  serializeJson(doc, body);
-  return request(config, "/api/device/report", &body, reply);
+  commandId = id; applyOutput(static_cast<uint8_t>(code), lease);
 }
 static void work() {
-  static uint32_t lastPoll = 0, lastReconnect = 0;
-  static bool addressChanged = false;
+  static uint32_t lastSent = 0, lastSearch = 0, lastReconnect = 0;
+  static bool joined = false, answerNow = false;
   if (WiFi.status() != WL_CONNECTED) {
+    joined = false;
     if (millis() - lastReconnect >= 10000) { lastReconnect = millis(); WiFi.reconnect(); Serial.println("Reconnecting to Wi-Fi."); }
     return;
   }
-  if (millis() - lastPoll < POLL_INTERVAL_MS) return;
-  lastPoll = millis();
-  switch (pollCommand()) {
-    case Poll::Ok: {
-      lastContact = millis();
-      if (addressChanged) { addressChanged = false; saveConfig(); }  // only once it is known to work
-      if (const int status = reportOutput(); status > 0 && status != 200) forceOff();
-      break;
+  if (!joined) { joined = true; openLink(); }
+  for (int i = 0; i < 8; i++) {
+    JsonDocument doc; const Heard heard = receive(config, doc);
+    if (heard == Heard::Nothing) break;
+    if (millis() - lastContact >= SEARCH_AFTER_MS) {
+      const String found = otherSender(config);
+      if (found.length()) { Serial.printf("Controller found at %s\n", found.c_str()); config.server = found; saveConfig(); }
     }
-    case Poll::Refused:  // the controller answered, but not with a light to show
-      forceOff(); reportOutput(); break;
-    case Poll::Unreachable:  // a short dropout: the light keeps the rest of its lease
-      if (millis() - lastContact >= OFFLINE_MS && millis() - lastSearch >= SEARCH_EVERY_MS) {
-        String server;
-        if (findController(config, server) && server != config.server) {
-          Serial.printf("Controller found at %s\n", server.c_str());
-          config.server = server; connection.stop(); addressChanged = true;
-        }
-        lastSearch = millis();
-      }
+    lastContact = millis();
+    if (heard == Heard::Command) obey(doc);
+    // "w": the controller is waiting for the confirmation, so do not leave it for the next regular message.
+    answerNow = answerNow || heard == Heard::Contact || (doc["w"] | 0) == 1;
   }
+  const uint32_t now = millis(), silent = now - lastContact;
+  if (now - lastSent < (answerNow ? 30 : silent > NO_ANSWER_MS ? RETRY_EVERY_MS : SEND_EVERY_MS)) return;
+  const bool search = silent >= SEARCH_AFTER_MS && now - lastSearch >= SEARCH_EVERY_MS;
+  lastSent = now; answerNow = false; if (search) lastSearch = now;
+  sendState(config, false, search);
 }
 
 // ---------------------------------------------------------------- USB setup
@@ -249,7 +253,7 @@ static void replyStage(const char *stage) { JsonDocument doc; doc["evt"] = "stag
 // new details and make wrong details look right.
 static void restartRadio() {
   WiFi.setAutoReconnect(false); WiFi.mode(WIFI_OFF); delay(100);
-  WiFi.mode(WIFI_STA); WiFi.setSleep(false);  // power saving delays and drops packets, which pauses the line
+  WiFi.mode(WIFI_STA); WiFi.setSleep(false);  // power saving delays and drops packets
   // With several access points under one name, take the strongest instead of the first one heard.
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN); WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   delay(100); joinReason = 0;
@@ -280,21 +284,31 @@ static const char *joinWifi(const Config &with) {
   return refused ? "wifi_password" : missing ? "wifi_not_found" : "wifi_timeout";
 }
 static const char *reachController(Config &with) {
-  String body; int status = -1;
-  for (int attempt = 0; attempt < 3 && status <= 0; attempt++) status = fetchCommand(with, body);
-  if (status <= 0) {
-    String server;
-    if (!findController(with, server)) return "controller_unreachable";
-    with.server = server; connection.stop();
-    for (int attempt = 0; attempt < 3 && status <= 0; attempt++) status = fetchCommand(with, body);
+  openLink();
+  for (const uint32_t started = millis(); millis() - started < 10000;) {
+    sendState(with, true, true);
+    for (const uint32_t sent = millis(); millis() - sent < RETRY_EVERY_MS; delay(5)) {
+      JsonDocument doc; const Heard heard = receive(with, doc);
+      if (heard == Heard::Contact) break;  // now send again, with the controller's ID
+      if (heard != Heard::Command) continue;
+      const String found = otherSender(with);
+      if (found.length()) with.server = found;
+      return nullptr;
+    }
   }
-  return status == 200 ? nullptr : status <= 0 ? "controller_unreachable" : "controller_refused";
+  // No answer. A controller that does not accept the key stays silent, so ask once in a way that says why.
+  WiFiClient connection; HTTPClient http;
+  http.setConnectTimeout(HTTP_TIMEOUT_MS); http.setTimeout(HTTP_TIMEOUT_MS);
+  if (!http.begin(connection, with.server + "/api/device/command?device_id=" + with.device)) return "controller_unreachable";
+  http.addHeader("Authorization", "Bearer " + with.token);
+  const int status = http.GET(); http.end();
+  return status == 401 || status == 403 ? "controller_refused" : "controller_unreachable";
 }
 static void runSetup(JsonVariantConst input) {
   JsonDocument result; result["evt"] = "result"; result["ok"] = false;
   Config next; const char *error = nullptr;
   if (!readConfig(input, next)) { result["error"] = "invalid"; reply(result); return; }
-  forceOff(); connection.stop();
+  forceOff();
   replyStage("joining"); error = joinWifi(next);
   if (!error) { replyStage("reaching"); error = reachController(next); }
   if (!error) {
@@ -304,7 +318,7 @@ static void runSetup(JsonVariantConst input) {
   }
   if (error) {
     result["error"] = error; result["kept_previous"] = config.ready();
-    connection.stop(); restartRadio();
+    restartRadio();
     if (config.ready()) startWifi(config);
   } else {
     WiFi.setAutoReconnect(true); lastContact = millis();
@@ -362,6 +376,8 @@ void setup() {
   memory.begin("cloth-table");
   const bool configured = loadConfig();  // also switches every lamp off
   WiFi.persistent(false); restartRadio();
+  // After the radio is on: only then are the random numbers unpredictable.
+  snprintf(bootId, sizeof(bootId), "%08x%08x", static_cast<unsigned>(esp_random()), static_cast<unsigned>(esp_random()));
   WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) { joinReason = info.wifi_sta_disconnected.reason; },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   if (configured) startWifi(config);

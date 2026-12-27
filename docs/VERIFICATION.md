@@ -14,6 +14,7 @@
 - ESP32 setup: input checks, installing without touching the saved Wi-Fi, each failure message, secrets kept out of arguments and responses, and signed answers to boards searching for the controller, using a simulated board.
 - USB HTTP authorization, automatic device key inclusion, pause requirements, and refusal to start the line during installation.
 - Several tables: separate queues, lights and keys, refusal of results without a table, rename, remove, replacing and moving boards, Blink, and keeping the history of an older installation.
+- Direct messages: a held light through a dropout, quick lights with about 60% of packets lost each way, a restarted controller, and refusal of forged, repeated and recorded messages.
 
 Firmware 2.0.0 was installed and set up on a real ESP32 from a Mac on 23 December 2026. Checked there: wrong Wi-Fi name, wrong password, unreachable controller, an outdated controller address, a 1.8-second and an 8-second dropout during a light, a controller that moved, and a restart. The board's own output reports were used, so the lamps themselves were not checked. The same board was then used as one of two tables beside a simulated board: each capture lit only its own table. Setup on Windows and two real boards at once have not been tried. The browser simulator was checked with real file upload and the numeric status mapping. A mock device can check the complete dashboard → controller → device report flow without a board:
 
@@ -47,8 +48,8 @@ These checks do not validate physical wiring, relay polarity, power-on behavior,
 4. Have the AI process submit the next cloth with status 0: only green must light.
 5. Have the AI process submit the next cloth with status 1: only yellow must light.
 6. Run the continuous AI demo: green → red → yellow → green, in order, then all lights off. Check the inspection IDs and progress in history. Close the browser and verify subsequent AI results still drive the ESP32.
-7. Select Pause during a result: all lights should release after the next successful poll. Pending results stay queued; the active result becomes interrupted.
-8. Stop the server, disable the access point, or remove the ESP32 network connection while green is lit: outputs must release, with the watchdog providing a maximum ~4.5-second unrenewed lease. A dashboard disconnect means output is unconfirmed until reported again.
+7. Select Pause during a result: all lights should go off within about a second. Pending results stay queued; the active result becomes interrupted.
+8. Disconnect the ESP32's Wi-Fi while an open result keeps its light on: the light must stay on. Close the result: the light must go off once contact is back. Repeat with a result sent without `hold_light`: its light must go off by itself. A dashboard disconnect means output is unconfirmed until reported again.
 9. Restart the controller: it must start paused, preserve history/pending results, and avoid replaying an interrupted result.
 10. Submit an error or unknown status such as 3 or 9: it must be rejected without adding a good result or energizing a new output.
 

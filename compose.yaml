@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     ports:
       - "8090:8090"
+      - "8090:8090/udp"  # messages to and from the ESP32s
     environment:
       DEVICE_ID: table-01
       HOST: 0.0.0.0

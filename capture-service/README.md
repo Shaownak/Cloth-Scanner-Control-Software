@@ -113,8 +113,7 @@ out of your shell history, and replies `422` when the login works and
 
 - **mock**: saves a small placeholder JPEG. For development and pipeline tests.
 - **gphoto2**: tethered Sony a7 IV over USB on macOS/Linux (`brew install gphoto2`).
-  Set the camera's USB connection mode to **PC Remote**. Not yet exercised against a
-  physical a7 IV; verify capture time and file naming with your body before relying on it.
+  Set the camera's USB connection mode to **PC Remote**. Tested with a real a7 IV on macOS.
 - **sony**: the production driver for Windows and macOS. Build a small `sony-capture`
   CLI from the Sony Camera Remote SDK (free download, registration required) that
   connects, fires the shutter, saves the image into `--out` under `--name`, and prints

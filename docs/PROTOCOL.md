@@ -90,9 +90,31 @@ The capture routes forward to the capture service (`CAPTURE_URL`, default `http:
 
 Resume also works while the ESP32 is out of contact. Clear requires a paused line. Status counts represent all valid received results, including queued/cancelled rows; progress shows which were processed.
 
-## ESP32 routes
+## ESP32 messages
 
-Require the bearer key of that table's board. A board's key works for its own `device_id` only.
+Boards with firmware 2.1 or newer exchange small signed UDP messages with the controller, on the same port number as the dashboard. Each side repeats its message until the other has answered, so a lost packet delays a light by a fraction of a second. A message is 64 hexadecimal digits followed by a JSON object. The digits are HMAC-SHA256, with the board's key, of `board|` or `controller|` (the sender) and the JSON text.
+
+From the board, every 250 ms, or every 120 ms while no answer arrives:
+
+```json
+{"d":"table-01","b":"0123456789abcdef","n":42,"c":"fedcba9876543210","id":"1","o":"defected","u":30000,"r":-55,"f":"2.1.0"}
+```
+
+`d` device ID, `b` random ID of this run of the board, `n` message number, `c` the controller's run ID, `id` and `o` the command and light it is showing, `u` uptime in ms, `r` Wi-Fi signal, `f` firmware. `"t":1` marks a connection test during setup.
+
+From the controller, as an answer, and every 100 ms while the board has not confirmed the current command:
+
+```json
+{"b":"0123456789abcdef","a":42,"n":7,"c":"fedcba9876543210","id":"1","s":2,"l":600000,"w":1}
+```
+
+`a` is the board's message being answered, `id` the command, `s` its `status_code`, `l` how long the light may stay on without another message, and `w` asks for a confirmation right away. A held light (`hold_light`) gets ten minutes, any other light the rest of its display time plus one second.
+
+A board message whose `c` is not the controller's current run ID is answered without a command, so that the board learns the ID; it changes nothing else. Both sides ignore messages that are older than, or the same as, one already accepted. After three seconds without an answer the board also broadcasts its message once a second, and moves to the address that answers with a valid signature.
+
+## ESP32 routes (firmware 2.0 and older)
+
+These still work for boards that have not been updated. Require the bearer key of that table's board. A board's key works for its own `device_id` only.
 
 `GET /api/device/command?device_id=table-01`:
 
