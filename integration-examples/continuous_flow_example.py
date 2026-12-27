@@ -14,7 +14,7 @@ if not token:
 session = uuid.uuid4().hex[:8]
 with VisionSender(os.environ.get('SERVER_URL', 'http://localhost:8090'), token,
                   os.environ.get('AI_OUTBOX_FILE', 'ai-outbox.sqlite')) as sender:
-    for index, status in enumerate((2, 1, 3, 2), start=1):
+    for index, status in enumerate((0, 2, 1, 0), start=1):
         cloth_id = f'AI-DEMO-{session}-{index:03d}'
         # This line belongs immediately after each successful model prediction.
         key = sender.submit({'cloth_id': cloth_id, 'status': status}, submission_id=cloth_id)

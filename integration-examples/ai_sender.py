@@ -26,6 +26,7 @@ class VisionSender:
         self.path = str(Path(outbox_path).resolve())
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.stop_event = threading.Event()
+        self.wake = threading.Event()
         self.thread = None
         with self._db() as db:
             db.executescript('''
@@ -57,8 +58,8 @@ class VisionSender:
         if not isinstance(result, dict) or not isinstance(result.get('cloth_id'), str) or not result['cloth_id'].strip():
             raise ValueError('Each prediction needs cloth_id and status.')
         value = result.get('status')
-        if isinstance(value, bool) or value not in (1, 2, 3, '1', '2', '3', 'defected', 'good', 'repairable'):
-            raise ValueError('Use status 1 = red, 2 = green, 3 = yellow.')
+        if isinstance(value, bool) or value not in (0, 1, 2, '0', '1', '2', 'good', 'repairable', 'defected'):
+            raise ValueError('Use status 0 = green, 1 = yellow, 2 = red. Do not submit errors or unchecked cloths.')
         payload = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         if len(payload.encode('utf-8')) > 262144:
             raise ValueError('A result cannot exceed 256 KB.')
@@ -75,6 +76,7 @@ class VisionSender:
             if db.execute('SELECT COUNT(*) FROM outbox').fetchone()[0] >= 10000:
                 raise BufferError('AI outbox is full. Stop or slow acquisition until delivery recovers.')
             db.execute('INSERT INTO outbox(id,payload,created_at) VALUES(?,?,?)', (key, payload, time.time()))
+        self.wake.set()  # deliver now, not at the next look
         return key
 
     def _post(self, route, payload, key=None):
@@ -134,12 +136,13 @@ class VisionSender:
                     self.heartbeat()
                 except (urllib.error.URLError, OSError, ValueError):
                     pass  # Result delivery retains and reports its own failures.
+            self.wake.clear()
             try:
                 delivered = self.flush_once()
             except sqlite3.Error as error:
                 LOG.error('Outbox storage error; delivery will retry: %s', error)
                 delivered = False
-            self.stop_event.wait(0.02 if delivered else 2)
+            self.wake.wait(0.02 if delivered else 2)
 
     def start(self):
         if not self.thread or not self.thread.is_alive():
@@ -150,6 +153,7 @@ class VisionSender:
 
     def close(self):
         self.stop_event.set()
+        self.wake.set()
         if self.thread:
             self.thread.join(timeout=7)
 

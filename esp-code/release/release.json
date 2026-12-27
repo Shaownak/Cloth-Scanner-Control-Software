@@ -1,0 +1,26 @@
+{
+  "version": "2.1.0",
+  "source_sha256": "326cde34cff782c0d4d4c225a768760b7d67674fbacb6b53a37e41eac6e85d74",
+  "files": [
+    {
+      "file": "bootloader.bin",
+      "offset": "0x1000",
+      "sha256": "427f96e10c620c4f062dab15da54fc45494d897e8397ae6f3aecc98c42d7e379"
+    },
+    {
+      "file": "partitions.bin",
+      "offset": "0x8000",
+      "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+      "file": "boot_app0.bin",
+      "offset": "0xe000",
+      "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    },
+    {
+      "file": "firmware.bin",
+      "offset": "0x10000",
+      "sha256": "3594e2e2ab8cd3da5753322ef82dd21dbf69fe4c8475042d53b807ac5e091214"
+    }
+  ]
+}

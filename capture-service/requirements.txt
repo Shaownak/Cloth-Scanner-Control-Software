@@ -1,0 +1,4 @@
+# Only the real scan API needs these (they make the Google upload token).
+# The mock flow and the tests run on the Python standard library alone.
+google-auth>=2.20
+requests>=2.28

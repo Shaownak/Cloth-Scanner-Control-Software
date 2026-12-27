@@ -1,11 +1,15 @@
 # ESP32 tower firmware
 
-For the built-in installer, connect the ESP32 by USB, open the desktop controller at **http://localhost:8090**, and select **Configure ESP32 → Build firmware → Upload to ESP32**. Enter Wi-Fi and output settings, select the connected port, and confirm firmware replacement. The software inserts its device key and builds an isolated project automatically. See [USB setup](../docs/USB-SETUP.md).
+One program for every table: `src/main.cpp`. It contains no Wi-Fi details or keys. The dashboard installs the compiled files in `release/` and then sends the settings over USB. See [Connect an ESP32](../docs/USB-SETUP.md).
 
-For manual flashing, copy `include/table_config.example.h` to `include/table_config.h` and edit it, or download the private header from **Device & setup**. Use your controller computer's LAN IP and the device key. The source is `src/main.cpp`; the PlatformIO project is `platformio.ini`.
+After changing `src/main.cpp`, raise `FIRMWARE_VERSION` and rebuild:
 
-Default mapping: 1 → red/GPIO25, 2 → green/GPIO26, 3 → yellow/GPIO27. Default polarity is active LOW. Output 0 turns all channels off. Use a compatible external driver, never connect the tower load directly to GPIO.
+```
+npm run firmware
+```
 
-Build: `pio run`. Flash: `pio run -t upload --upload-port COM5`. Serial monitor: `pio device monitor --port COM5 --baud 115200`. Run these from this folder, replacing COM5 with your ESP32 port. Missing/unconfigured settings leave outputs off. Rebuild after configuring; a binary built from the placeholder template is not a connected deployment.
+This needs `arduino-cli`, the **esp32 by Espressif Systems** board package and **ArduinoJson 7.4.2**. It updates `release/` and the copy in `arduino_ide/`. A test fails if they do not match the source. The current release was built with board package 3.3.11. The PlatformIO project (`platformio.ini`) is kept for development, but this version has not been built with it.
 
-See [deployment and wiring](../docs/DEPLOYMENT.md) for setup, pin assumptions, fault behavior, and the hardware acceptance sequence.
+Outputs: 0 → green/GPIO26, 1 → yellow/GPIO27, 2 → red/GPIO25. Code 3 or anything else turns all lights off. A board without settings leaves its pins untouched. Use a compatible external driver and never connect the tower load directly to a GPIO.
+
+The USB setup messages are described at the top of `src/main.cpp`. See [deployment and wiring](../docs/DEPLOYMENT.md) for fault behavior and the hardware checks.
